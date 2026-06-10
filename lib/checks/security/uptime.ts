@@ -1,0 +1,103 @@
+/**
+ * Uptime / availability check. Grades the shared homepage probe:
+ *   red    — site unreachable or 5xx
+ *   yellow — 4xx on the homepage, or very slow response
+ *   green  — reachable and healthy (emitted so the dashboard can show "up")
+ */
+
+import type { RawFinding, Site } from "../../types";
+import type { HttpProbe } from "../http";
+
+const SLOW_MS = 8_000;
+
+/** TLS-layer failures: the server is up, but browsers refuse the connection.
+ *  The ssl check reports the root cause; this keeps uptime's wording honest. */
+const TLS_ERROR_CODES = new Set([
+  "CERT_HAS_EXPIRED",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+]);
+
+export function runUptime(site: Site, probe: HttpProbe): RawFinding[] {
+  if (!probe.ok || probe.status === null) {
+    if (probe.error && TLS_ERROR_CODES.has(probe.error)) {
+      return [
+        {
+          check_type: "uptime",
+          fingerprint: "uptime:tls_error",
+          severity: "red",
+          title: `Visitors cannot load the site — HTTPS certificate problem (${probe.error})`,
+          evidence: { url: site.url, error: probe.error, latency_ms: probe.latencyMs },
+          remediation:
+            "The server is responding but browsers reject its certificate, so visitors see a security warning instead of your site. See the SSL finding for the root cause.",
+        },
+      ];
+    }
+    return [
+      {
+        check_type: "uptime",
+        fingerprint: "uptime:down",
+        severity: "red",
+        title: `Site is unreachable (${probe.error ?? "no response"})`,
+        evidence: { url: site.url, error: probe.error, latency_ms: probe.latencyMs },
+        remediation:
+          "Check that your hosting/server is running and that DNS for the domain points to it.",
+      },
+    ];
+  }
+
+  if (probe.status >= 500) {
+    return [
+      {
+        check_type: "uptime",
+        fingerprint: "uptime:server_error",
+        severity: "red",
+        title: `Site is returning a server error (HTTP ${probe.status})`,
+        evidence: { url: probe.url, status: probe.status, latency_ms: probe.latencyMs },
+        remediation:
+          "The web server responded but the application is failing. Check application/server error logs.",
+      },
+    ];
+  }
+
+  if (probe.status >= 400) {
+    return [
+      {
+        check_type: "uptime",
+        fingerprint: "uptime:client_error",
+        severity: "yellow",
+        title: `Homepage returns HTTP ${probe.status}`,
+        evidence: { url: probe.url, status: probe.status, latency_ms: probe.latencyMs },
+        remediation:
+          "The homepage should normally return HTTP 200. Check the URL configuration, redirects, or access rules (e.g. a firewall blocking visitors).",
+      },
+    ];
+  }
+
+  if (probe.latencyMs > SLOW_MS) {
+    return [
+      {
+        check_type: "uptime",
+        fingerprint: "uptime:slow",
+        severity: "yellow",
+        title: `Site is responding very slowly (${(probe.latencyMs / 1000).toFixed(1)}s)`,
+        evidence: { url: probe.url, status: probe.status, latency_ms: probe.latencyMs },
+        remediation:
+          "Slow responses hurt visitors and search ranking. Check server load, hosting plan capacity, and caching.",
+      },
+    ];
+  }
+
+  return [
+    {
+      check_type: "uptime",
+      fingerprint: "uptime:ok",
+      severity: "green",
+      title: `Site is up (HTTP ${probe.status}, ${probe.latencyMs}ms)`,
+      evidence: { url: probe.url, status: probe.status, latency_ms: probe.latencyMs },
+    },
+  ];
+}

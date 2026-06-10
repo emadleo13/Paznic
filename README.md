@@ -11,7 +11,16 @@ tries to break in) and requires **proven domain ownership** before any scan.
 
 ## Status
 
-🚧 Early stage — planning complete, build not started.
+🚧 Phase 1 (scan engine) built: all five MVP check modules, findings diff engine, scoring,
+Supabase schema, and the sentinel cron route. Try it locally (no DB needed):
+
+```bash
+npm install
+npm run scan:local -- example.com
+```
+
+Next: apply `supabase/schema.sql` to a Supabase project, deploy to Vercel, hit `/api/spike`
+(Phase 0 outbound TLS/DNS smoke test), then Phase 2 — the Diagnostician AI layer.
 
 See **[docs/ROADMAP.md](docs/ROADMAP.md)** for the full business + technical plan: product framing,
 market/pricing, MVP checks (SSL, security headers, uptime, CMS version, email DNS records),
