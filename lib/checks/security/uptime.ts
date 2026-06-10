@@ -83,7 +83,10 @@ export function runUptime(site: Site, probe: HttpProbe): RawFinding[] {
         check_type: "uptime",
         fingerprint: "uptime:slow",
         severity: "yellow",
-        title: `Site is responding very slowly (${(probe.latencyMs / 1000).toFixed(1)}s)`,
+        // Titles must be deterministic — the diff engine treats a title change
+        // as state=changed, so volatile values (latency, day counts) belong in
+        // evidence, never in the title.
+        title: "Site is responding very slowly",
         evidence: { url: probe.url, status: probe.status, latency_ms: probe.latencyMs },
         remediation:
           "Slow responses hurt visitors and search ranking. Check server load, hosting plan capacity, and caching.",
@@ -96,7 +99,7 @@ export function runUptime(site: Site, probe: HttpProbe): RawFinding[] {
       check_type: "uptime",
       fingerprint: "uptime:ok",
       severity: "green",
-      title: `Site is up (HTTP ${probe.status}, ${probe.latencyMs}ms)`,
+      title: "Site is up",
       evidence: { url: probe.url, status: probe.status, latency_ms: probe.latencyMs },
     },
   ];

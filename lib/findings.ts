@@ -8,8 +8,10 @@
  *   active   — fingerprint exists, nothing changed (just touch last_seen_at)
  *   resolved — stored finding absent from this scan
  *
- * ONLY new/changed findings go to the Diagnostician (Claude). A stable site
- * costs zero AI calls per scan.
+ * ONLY new/changed non-green findings go to the Diagnostician (Claude). A
+ * stable site costs zero AI calls per scan, and healthy (green) findings never
+ * cost anything. Check titles must therefore be deterministic — volatile data
+ * (latency, days-to-expiry) belongs in evidence, or every scan looks changed.
  *
  * `diffFindings` is pure (table-driven-testable); `applyScanFindings` persists.
  */
@@ -50,7 +52,7 @@ export function diffFindings(existing: Finding[], raw: RawFinding[]): FindingDif
 
     if (!prev) {
       diff.toInsert.push(r);
-      diff.needsAi.push(r);
+      if (r.severity !== "green") diff.needsAi.push(r);
       continue;
     }
 
@@ -66,7 +68,7 @@ export function diffFindings(existing: Finding[], raw: RawFinding[]): FindingDif
       evidence: r.evidence,
       reopened,
     });
-    if (state !== "active") diff.needsAi.push(r);
+    if (state !== "active" && r.severity !== "green") diff.needsAi.push(r);
   }
 
   for (const f of existing) {

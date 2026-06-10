@@ -146,7 +146,8 @@ export async function runSsl(
       check_type: "ssl",
       fingerprint: "ssl:expired",
       severity: "red",
-      title: `SSL certificate EXPIRED ${Math.abs(cert.daysToExpiry)} day(s) ago`,
+      // Deterministic title: day counts drift daily and would churn the diff.
+      title: "SSL certificate has EXPIRED",
       evidence,
       remediation:
         "Renew the certificate immediately — browsers are showing visitors a full-page security warning. If you use Let's Encrypt, check why auto-renewal failed.",
@@ -156,7 +157,7 @@ export async function runSsl(
       check_type: "ssl",
       fingerprint: "ssl:expiring_soon",
       severity: cert.daysToExpiry <= URGENT_DAYS ? "red" : "yellow",
-      title: `SSL certificate expires in ${cert.daysToExpiry} day(s)`,
+      title: "SSL certificate is expiring soon",
       evidence,
       remediation:
         "Renew the certificate before it expires. If renewal is meant to be automatic, verify the automation is still working.",
@@ -193,7 +194,7 @@ export async function runSsl(
       check_type: "ssl",
       fingerprint: "ssl:ok",
       severity: "green",
-      title: `SSL certificate is valid (expires in ${cert.daysToExpiry} days, issued by ${cert.issuer ?? "unknown"})`,
+      title: "SSL certificate is valid",
       evidence,
     });
   }

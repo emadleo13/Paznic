@@ -93,6 +93,16 @@ console.log("\ndiffFindings:");
   check("mixed → only new finding needs AI", d7.needsAi.map((f) => f.fingerprint), ["fresh"]);
   check("mixed → gone is resolved", d7.toResolve, ["id-gone"]);
 
+  // Green findings are stored but NEVER sent to Claude
+  const dg = diffFindings([], [raw("healthy", "green")]);
+  check("new green finding → stored", dg.toInsert.length, 1);
+  check("new green finding → NO AI", dg.needsAi.length, 0);
+  const dg2 = diffFindings([existing("healthy", "active", "green", "old title")], [
+    raw("healthy", "green", "new title"),
+  ]);
+  check("changed green finding → state changed", dg2.toUpdate[0]?.state, "changed");
+  check("changed green finding → NO AI", dg2.needsAi.length, 0);
+
   // Same fingerprint on a DIFFERENT check type is a different finding
   const d8 = diffFindings([existing("x", "active")], [
     { ...raw("x"), check_type: "ssl" },
