@@ -1,0 +1,125 @@
+/**
+ * Diagnostician — the AI layer. Explains and prioritises findings in plain
+ * language for non-technical site owners.
+ *
+ * Cost controls (load-bearing, roadmap §5.6):
+ *   1. Called ONLY with new/changed findings (the diff gate decides).
+ *   2. ALL of a site's findings go into ONE batched Claude call.
+ *   3. Results are cached on the finding rows — re-renders never re-call.
+ *
+ * Output is validated with zod and matched back by fingerprint; a finding the
+ * model skipped simply keeps its static remediation text. Never throws — AI
+ * explanation is an enhancement, not a scan dependency.
+ */
+
+import { z } from "zod";
+import { claude, MODEL } from "../anthropic";
+import { db } from "../supabase";
+import { log } from "../logger";
+import type { RawFinding, Site } from "../types";
+
+const ExplanationSchema = z.object({
+  fingerprint: z.string(),
+  explanation: z.string().min(1),
+  remediation: z.string().min(1),
+});
+const ResponseSchema = z.array(ExplanationSchema);
+
+export interface Explanation {
+  fingerprint: string;
+  explanation: string;
+  remediation: string;
+}
+
+const MAX_TOKENS = 3000;
+
+export async function explainFindings(
+  site: Site,
+  findings: RawFinding[],
+  language = "en",
+): Promise<Explanation[]> {
+  if (findings.length === 0) return [];
+
+  const items = findings
+    .filter((f) => f.severity !== "green") // healthy findings need no explanation
+    .map((f) => ({
+      fingerprint: f.fingerprint,
+      check: f.check_type,
+      severity: f.severity,
+      title: f.title,
+      evidence: f.evidence,
+    }));
+  if (items.length === 0) return [];
+
+  const prompt = [
+    `You are Paznic, a website security advisor for small-business owners with NO technical background.`,
+    `Site: ${site.domain}`,
+    `Language for ALL output text: ${language}`,
+    ``,
+    `For each security finding below, write:`,
+    `- "explanation": 2-3 sentences in plain language. What is wrong, and what could realistically happen if ignored (no fear-mongering, no jargon — if a technical term is unavoidable, explain it in brackets).`,
+    `- "remediation": concrete numbered steps the owner (or their web person) should take. Mention WHO typically does this (e.g. "ask your hosting provider" vs "in your WordPress admin").`,
+    ``,
+    `Findings (JSON):`,
+    JSON.stringify(items, null, 2),
+    ``,
+    `Respond with ONLY a JSON array, no markdown fences, no commentary:`,
+    `[{"fingerprint": "...", "explanation": "...", "remediation": "..."}]`,
+  ].join("\n");
+
+  try {
+    const res = await claude().messages.create({
+      model: MODEL,
+      max_tokens: MAX_TOKENS,
+      messages: [{ role: "user", content: prompt }],
+    });
+
+    const text = res.content
+      .map((b) => (b.type === "text" ? b.text : ""))
+      .join("");
+
+    const parsed = ResponseSchema.safeParse(JSON.parse(stripFences(text)));
+    if (!parsed.success) {
+      log.warn("diagnostician: response failed validation", {
+        site: site.domain,
+        issues: parsed.error.issues.slice(0, 3),
+      });
+      return [];
+    }
+
+    // Only keep explanations for fingerprints we actually asked about.
+    const asked = new Set(items.map((i) => i.fingerprint));
+    return parsed.data.filter((e) => asked.has(e.fingerprint));
+  } catch (err) {
+    log.error("diagnostician failed (scan continues without AI text)", {
+      site: site.domain,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return [];
+  }
+}
+
+/** Cache AI text on the finding rows so it's never regenerated for the same state. */
+export async function persistExplanations(
+  siteId: string,
+  explanations: Explanation[],
+): Promise<void> {
+  const client = db();
+  for (const e of explanations) {
+    const { error } = await client
+      .from("findings")
+      .update({ ai_explanation: e.explanation, ai_remediation: e.remediation })
+      .eq("site_id", siteId)
+      .eq("fingerprint", e.fingerprint);
+    if (error) {
+      log.warn("diagnostician: persist failed", { fingerprint: e.fingerprint, error: error.message });
+    }
+  }
+}
+
+function stripFences(text: string): string {
+  return text
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "");
+}

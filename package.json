@@ -8,7 +8,8 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "scan:local": "tsx scripts/scan-local.ts"
+    "scan:local": "tsx scripts/scan-local.ts",
+    "test": "tsx scripts/test-diff.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.39.0",

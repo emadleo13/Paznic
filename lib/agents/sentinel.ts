@@ -4,8 +4,9 @@
  *
  *   scans row (running) → runChecks → findings diff → score → update site
  *
- * The Diagnostician (Claude on new/changed findings) and Herald (email) hook in
- * after the diff — Phase 2; the diff already records what they'll need.
+ * After the diff, the Diagnostician explains new/changed findings (one batched
+ * Claude call, AI-enabled plans only) and the Herald emails an alert when
+ * something urgent changed. Both are guarded: their failure never fails a scan.
  *
  * Cost/limit guards: due-site LIMIT per invocation (60s function budget) and
  * concurrency batching, per roadmap risk #6.
@@ -18,6 +19,8 @@ import type { PlanTier, Site } from "../types";
 import { runChecks } from "../checks";
 import { applyScanFindings } from "../findings";
 import { computeScore } from "../scoring";
+import { explainFindings, persistExplanations, type Explanation } from "./diagnostician";
+import { sendAlertIfNeeded } from "./herald";
 
 const MAX_SITES_PER_RUN = 10;
 const CONCURRENCY = 3;
@@ -30,7 +33,7 @@ const STALE_MS: Record<ScanFrequency, number> = {
   weekly: 6 * 24 * 60 * 60 * 1000,
 };
 
-type SiteWithPlan = Site & { accounts: { plan: PlanTier } | null };
+type SiteWithPlan = Site & { accounts: { plan: PlanTier; email: string } | null };
 
 export interface ScanOutcome {
   site: string;
@@ -51,7 +54,7 @@ export async function selectDueSites(tier: ScanFrequency): Promise<SiteWithPlan[
   const cutoff = new Date(Date.now() - STALE_MS[tier]).toISOString();
   const { data, error } = await db()
     .from("sites")
-    .select("*, accounts!inner(plan)")
+    .select("*, accounts!inner(plan, email)")
     .eq("verified", true)
     .eq("status", "active")
     .in("accounts.plan", tiers)
@@ -67,6 +70,7 @@ export async function scanSite(
   site: Site,
   plan: PlanTier,
   trigger: "cron" | "manual",
+  accountEmail: string | null = null,
 ): Promise<ScanOutcome> {
   const client = db();
   const checks = PLANS[plan].checks;
@@ -84,6 +88,26 @@ export async function scanSite(
     const raw = await runChecks(site, checks);
     const { diff, activeFindings } = await applyScanFindings(site.id, scanId, raw);
     const score = computeScore(activeFindings);
+
+    // Diagnostician: ONE batched Claude call, only for new/changed findings on
+    // AI-enabled plans — the diff gate is the cost control.
+    let explanations: Explanation[] = [];
+    if (PLANS[plan].aiExplanations && diff.needsAi.length > 0) {
+      explanations = await explainFindings(site, diff.needsAi);
+      if (explanations.length > 0) await persistExplanations(site.id, explanations);
+    }
+
+    // Herald: alert email only when something urgent changed.
+    await sendAlertIfNeeded({
+      site,
+      accountEmail,
+      scanId,
+      score,
+      previousScore: site.security_score,
+      newOrChanged: diff.needsAi,
+      activeFindings,
+      explanations: new Map(explanations.map((e) => [e.fingerprint, e])),
+    });
 
     const finishedAt = new Date().toISOString();
     const summary = {
@@ -142,7 +166,7 @@ export async function runSentinel(tier: ScanFrequency): Promise<ScanOutcome[]> {
   for (let i = 0; i < due.length; i += CONCURRENCY) {
     const batch = due.slice(i, i + CONCURRENCY);
     const results = await Promise.all(
-      batch.map((s) => scanSite(s, s.accounts?.plan ?? "free", "cron")),
+      batch.map((s) => scanSite(s, s.accounts?.plan ?? "free", "cron", s.accounts?.email ?? null)),
     );
     outcomes.push(...results);
   }

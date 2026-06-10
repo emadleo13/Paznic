@@ -71,6 +71,9 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function handle_new_user();
 
+-- The trigger calls this internally; nobody may invoke it via the REST RPC API.
+revoke execute on function handle_new_user() from anon, authenticated, public;
+
 -- ── sites — the tenant unit ──────────────────────────────────────────────────
 create table if not exists sites (
   id              uuid primary key default gen_random_uuid(),

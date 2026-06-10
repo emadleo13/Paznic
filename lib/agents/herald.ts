@@ -1,0 +1,123 @@
+/**
+ * Herald — reports & alerts. Phase 2 scope: an immediate alert email when a
+ * scan surfaces something urgent, recorded in the reports table. (The weekly
+ * digest belongs to Insight, Phase 6.)
+ *
+ * Alert policy: new/changed RED findings, or a material score drop (≥15).
+ * Healthy scans stay silent — alert fatigue kills trust in a watchman.
+ */
+
+import { db } from "../supabase";
+import { log } from "../logger";
+import { sendEmail } from "../notify";
+import { SEVERITY_EMOJI, SEVERITY_RANK } from "../severity";
+import { scoreLabel } from "../scoring";
+import type { Explanation } from "./diagnostician";
+import type { Finding, RawFinding, Site } from "../types";
+
+const SCORE_DROP_THRESHOLD = 15;
+
+export interface AlertInput {
+  site: Site;
+  accountEmail: string | null;
+  scanId: string;
+  score: number;
+  previousScore: number | null;
+  /** The diff's new/changed subset for this scan. */
+  newOrChanged: RawFinding[];
+  /** All non-resolved findings after the scan (for the email body). */
+  activeFindings: Finding[];
+  /** AI text generated this scan, keyed by fingerprint. */
+  explanations: Map<string, Explanation>;
+}
+
+export function shouldAlert(input: Pick<AlertInput, "newOrChanged" | "score" | "previousScore">): boolean {
+  if (input.newOrChanged.some((f) => f.severity === "red")) return true;
+  if (
+    input.previousScore !== null &&
+    input.previousScore - input.score >= SCORE_DROP_THRESHOLD
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export async function sendAlertIfNeeded(input: AlertInput): Promise<boolean> {
+  if (!shouldAlert(input)) return false;
+  if (!input.accountEmail) {
+    log.warn("herald: alert needed but site has no account email", { site: input.site.domain });
+    return false;
+  }
+
+  const html = buildAlertHtml(input);
+  const reds = input.newOrChanged.filter((f) => f.severity === "red").length;
+  const subject =
+    reds > 0
+      ? `🔴 ${input.site.domain}: ${reds} urgent security issue${reds > 1 ? "s" : ""} found`
+      : `⚠️ ${input.site.domain}: security score dropped to ${input.score}`;
+
+  const sent = await sendEmail({ to: input.accountEmail, subject, html });
+
+  const { error } = await db().from("reports").insert({
+    site_id: input.site.id,
+    scan_id: input.scanId,
+    period: "alert",
+    score: input.score,
+    new_count: input.newOrChanged.length,
+    resolved_count: 0,
+    body_html: html,
+    sent_at: sent ? new Date().toISOString() : null,
+  });
+  if (error) log.warn("herald: report insert failed", { error: error.message });
+
+  return sent;
+}
+
+function buildAlertHtml(input: AlertInput): string {
+  const { site, score, previousScore } = input;
+
+  const rows = [...input.activeFindings]
+    .filter((f) => f.severity !== "green")
+    .sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity])
+    .map((f) => {
+      const ai = input.explanations.get(f.fingerprint);
+      const explanation = ai?.explanation ?? f.ai_explanation ?? "";
+      const remediation = ai?.remediation ?? f.ai_remediation ?? f.remediation ?? "";
+      return `
+        <tr>
+          <td style="padding:12px;border-bottom:1px solid #eee;vertical-align:top">${SEVERITY_EMOJI[f.severity]}</td>
+          <td style="padding:12px;border-bottom:1px solid #eee">
+            <strong>${escapeHtml(f.title)}</strong>
+            ${explanation ? `<p style="margin:6px 0;color:#444">${escapeHtml(explanation)}</p>` : ""}
+            ${remediation ? `<p style="margin:6px 0;color:#0a6c3c"><strong>How to fix:</strong> ${escapeHtml(remediation)}</p>` : ""}
+          </td>
+        </tr>`;
+    })
+    .join("");
+
+  const trend =
+    previousScore !== null && previousScore !== score
+      ? ` (was ${previousScore})`
+      : "";
+
+  return `
+  <div style="font-family:system-ui,sans-serif;max-width:640px;margin:0 auto">
+    <h2 style="margin-bottom:4px">Paznic security alert — ${escapeHtml(site.domain)}</h2>
+    <p style="font-size:18px;margin-top:0">
+      Security score: <strong>${score}/100</strong>${trend} — ${scoreLabel(score)}
+    </p>
+    <table style="border-collapse:collapse;width:100%">${rows}</table>
+    <p style="color:#888;font-size:12px;margin-top:24px">
+      Paznic watches ${escapeHtml(site.domain)} around the clock with passive, non-intrusive checks.
+      You're receiving this because something urgent changed since the last scan.
+    </p>
+  </div>`;
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
