@@ -4,7 +4,8 @@
  *
  * Cost controls (load-bearing, roadmap §5.6):
  *   1. Called ONLY with new/changed findings (the diff gate decides).
- *   2. ALL of a site's findings go into ONE batched Claude call.
+ *   2. ALL of a site's findings go into ONE batched model call (provider
+ *      chosen in lib/ai.ts — free OpenRouter tier pre-revenue, Claude after).
  *   3. Results are cached on the finding rows — re-renders never re-call.
  *
  * Output is validated with zod and matched back by fingerprint; a finding the
@@ -13,7 +14,7 @@
  */
 
 import { z } from "zod";
-import { claude, MODEL } from "../anthropic";
+import { complete } from "../ai";
 import { db } from "../supabase";
 import { log } from "../logger";
 import type { RawFinding, Site } from "../types";
@@ -68,15 +69,8 @@ export async function explainFindings(
   ].join("\n");
 
   try {
-    const res = await claude().messages.create({
-      model: MODEL,
-      max_tokens: MAX_TOKENS,
-      messages: [{ role: "user", content: prompt }],
-    });
-
-    const text = res.content
-      .map((b) => (b.type === "text" ? b.text : ""))
-      .join("");
+    const { text, provider, model } = await complete(prompt, MAX_TOKENS);
+    log.info("diagnostician completion", { site: site.domain, provider, model });
 
     const parsed = ResponseSchema.safeParse(JSON.parse(stripFences(text)));
     if (!parsed.success) {
