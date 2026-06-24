@@ -1,0 +1,230 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { supabaseServer } from "@/lib/supabase-server";
+import { db } from "@/lib/supabase";
+import { verificationInstructions } from "@/lib/verification";
+import { colors, page, card, SEVERITY_COLOR } from "@/lib/ui";
+import { SEVERITY_EMOJI } from "@/lib/severity";
+import { VerifyPanel } from "./verify-panel";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+type Severity = "green" | "yellow" | "red";
+
+type Finding = {
+  id: string;
+  check_type: string;
+  severity: Severity;
+  state: "new" | "active" | "changed" | "resolved";
+  title: string;
+  evidence: Record<string, unknown>;
+  remediation: string | null;
+  ai_explanation: string | null;
+  ai_remediation: string | null;
+  last_seen_at: string;
+};
+
+type Scan = {
+  id: string;
+  status: string;
+  score: number | null;
+  started_at: string;
+  checks_run: string[];
+};
+
+function fmt(iso: string | null): string {
+  return iso ? new Date(iso).toLocaleString() : "—";
+}
+
+function FindingCard({ f }: { f: Finding }) {
+  const resolved = f.state === "resolved";
+  return (
+    <div style={{ ...card, opacity: resolved ? 0.55 : 1 }}>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+        <span>{SEVERITY_EMOJI[f.severity]}</span>
+        <strong style={{ fontSize: 15, color: SEVERITY_COLOR[f.severity] }}>{f.title}</strong>
+        <span
+          style={{
+            marginLeft: "auto",
+            fontSize: 11,
+            letterSpacing: 1,
+            textTransform: "uppercase",
+            color: colors.faint,
+          }}
+        >
+          {resolved ? "resolved" : f.state} · {f.check_type}
+        </span>
+      </div>
+
+      {f.ai_explanation ? (
+        <p style={{ color: colors.muted, fontSize: 14, marginBottom: 8 }}>{f.ai_explanation}</p>
+      ) : null}
+
+      {(f.ai_remediation ?? f.remediation) ? (
+        <p style={{ color: colors.text, fontSize: 14, margin: "8px 0 0" }}>
+          <strong style={{ color: colors.faint, fontSize: 12 }}>HOW TO FIX&nbsp;</strong>
+          <br />
+          {f.ai_remediation ?? f.remediation}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+export default async function SiteDetailPage({ params }: { params: { id: string } }) {
+  const supabase = supabaseServer();
+
+  // RLS-scoped read: returns the row only if it belongs to the signed-in user.
+  const { data: siteData } = await supabase
+    .from("sites")
+    .select("id, domain, url, verified, security_score, last_scan_at, status")
+    .eq("id", params.id)
+    .maybeSingle();
+  if (!siteData) notFound();
+  const site = siteData as {
+    id: string;
+    domain: string;
+    url: string;
+    verified: boolean;
+    security_score: number | null;
+    last_scan_at: string | null;
+    status: string;
+  };
+
+  const { data: findingsData } = await supabase
+    .from("findings")
+    .select(
+      "id, check_type, severity, state, title, evidence, remediation, ai_explanation, ai_remediation, last_seen_at",
+    )
+    .eq("site_id", site.id)
+    .order("last_seen_at", { ascending: false });
+  const allFindings = (findingsData ?? []) as Finding[];
+
+  const rank: Record<Severity, number> = { red: 2, yellow: 1, green: 0 };
+  const current = allFindings
+    .filter((f) => f.state !== "resolved")
+    .sort((a, b) => rank[b.severity] - rank[a.severity]);
+  const resolved = allFindings.filter((f) => f.state === "resolved");
+
+  const { data: scansData } = await supabase
+    .from("scans")
+    .select("id, status, score, started_at, checks_run")
+    .eq("site_id", site.id)
+    .order("started_at", { ascending: false })
+    .limit(8);
+  const scans = (scansData ?? []) as Scan[];
+
+  // Unverified → fetch the latest pending token (service role) for instructions.
+  let token: string | null = null;
+  if (!site.verified) {
+    const { data: v } = await db()
+      .from("site_verifications")
+      .select("token")
+      .eq("site_id", site.id)
+      .eq("status", "pending")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    token = (v as { token?: string } | null)?.token ?? null;
+  }
+
+  return (
+    <main style={page}>
+      <Link href="/dashboard" style={{ color: colors.accent, fontSize: 14, textDecoration: "none" }}>
+        ← All sites
+      </Link>
+
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          margin: "12px 0 24px",
+        }}
+      >
+        <div>
+          <h1 style={{ fontSize: 26, margin: 0 }}>{site.domain}</h1>
+          <div style={{ fontSize: 13, color: colors.faint, marginTop: 4 }}>
+            {site.verified ? `Last scan: ${fmt(site.last_scan_at)}` : "Not verified yet"}
+          </div>
+        </div>
+        {site.verified ? (
+          <div style={{ textAlign: "right" }}>
+            <div style={{ fontSize: 30, fontWeight: 700 }}>{site.security_score ?? "—"}</div>
+            <div style={{ fontSize: 11, color: colors.faint, letterSpacing: 1 }}>SCORE</div>
+          </div>
+        ) : null}
+      </div>
+
+      {!site.verified ? (
+        <section style={{ ...card, borderColor: colors.yellow }}>
+          <h2 style={{ fontSize: 17, marginTop: 0 }}>Verify ownership of {site.domain}</h2>
+          {token ? (
+            <VerifyPanel token={token} instructions={verificationInstructions(site.domain, token)} />
+          ) : (
+            <p style={{ color: colors.muted }}>
+              No active verification token. Remove and re-add this site to get a fresh one.
+            </p>
+          )}
+        </section>
+      ) : (
+        <>
+          <section>
+            <h2 style={{ fontSize: 18 }}>
+              Current issues {current.length ? `(${current.length})` : ""}
+            </h2>
+            {current.length === 0 ? (
+              <p style={{ color: colors.green }}>🟢 No open issues. Everything looks healthy.</p>
+            ) : (
+              <div style={{ display: "grid", gap: 12 }}>
+                {current.map((f) => (
+                  <FindingCard key={f.id} f={f} />
+                ))}
+              </div>
+            )}
+          </section>
+
+          {resolved.length > 0 ? (
+            <section style={{ marginTop: 28 }}>
+              <h2 style={{ fontSize: 18 }}>Recently resolved ({resolved.length})</h2>
+              <div style={{ display: "grid", gap: 12 }}>
+                {resolved.map((f) => (
+                  <FindingCard key={f.id} f={f} />
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          <section style={{ marginTop: 28 }}>
+            <h2 style={{ fontSize: 18 }}>Scan history</h2>
+            {scans.length === 0 ? (
+              <p style={{ color: colors.faint }}>No scans yet — the next scheduled run will populate this.</p>
+            ) : (
+              <div style={{ display: "grid", gap: 8 }}>
+                {scans.map((s) => (
+                  <div
+                    key={s.id}
+                    style={{
+                      ...card,
+                      padding: "10px 14px",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      fontSize: 14,
+                    }}
+                  >
+                    <span style={{ color: colors.muted }}>{fmt(s.started_at)}</span>
+                    <span style={{ color: colors.faint }}>
+                      {s.checks_run?.length ?? 0} checks · {s.status}
+                    </span>
+                    <span style={{ fontWeight: 600 }}>{s.score ?? "—"}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </>
+      )}
+    </main>
+  );
+}

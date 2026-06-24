@@ -20,7 +20,36 @@ export default function HomePage() {
         We find security and health problems before attackers do, explain them in plain language,
         and show you how to fix them. Passive, non-intrusive checks only.
       </p>
-      <p style={{ marginTop: 40, fontSize: 14, color: "#6b7aa3" }}>
+      <div style={{ marginTop: 36, display: "flex", gap: 12, justifyContent: "center" }}>
+        <a
+          href="/signup"
+          style={{
+            background: "#4f7cff",
+            color: "#fff",
+            textDecoration: "none",
+            borderRadius: 10,
+            padding: "12px 22px",
+            fontSize: 15,
+            fontWeight: 600,
+          }}
+        >
+          Get started
+        </a>
+        <a
+          href="/login"
+          style={{
+            border: "1px solid #25305c",
+            color: "#aab6d4",
+            textDecoration: "none",
+            borderRadius: 10,
+            padding: "12px 22px",
+            fontSize: 15,
+          }}
+        >
+          Sign in
+        </a>
+      </div>
+      <p style={{ marginTop: 32, fontSize: 14, color: "#6b7aa3" }}>
         Early access — onboarding the first customers now.
       </p>
     </main>
