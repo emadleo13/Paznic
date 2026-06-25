@@ -14,15 +14,64 @@ export default function HomePage() {
       <img
         src="/logo.png"
         alt="Paznic — your digital guardian"
-        width={300}
-        style={{ width: "100%", maxWidth: 300, height: "auto", margin: "0 auto" }}
+        width={360}
+        style={{ width: "100%", maxWidth: 360, height: "auto", margin: "0 auto", display: "block" }}
       />
-      <h1 style={{ fontSize: 32, lineHeight: 1.15, margin: "24px 0 16px" }}>
+
+      {/* What Paznic does, in plain words — pulled out so it's instantly clear. */}
+      <div
+        style={{
+          marginTop: 22,
+          display: "flex",
+          gap: 10,
+          justifyContent: "center",
+          flexWrap: "wrap",
+        }}
+      >
+        {[
+          { icon: "🔍", label: "Detect" },
+          { icon: "📊", label: "Analyze" },
+          { icon: "🛠️", label: "Recommend" },
+          { icon: "✅", label: "Improve" },
+        ].map((f) => (
+          <span
+            key={f.label}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 7,
+              border: "1px solid #25305c",
+              borderRadius: 999,
+              padding: "7px 15px",
+              fontSize: 14,
+              fontWeight: 600,
+              color: "#bcd0ff",
+            }}
+          >
+            <span aria-hidden>{f.icon}</span>
+            {f.label}
+          </span>
+        ))}
+      </div>
+      <p
+        style={{
+          marginTop: 14,
+          fontSize: 12,
+          letterSpacing: 3,
+          textTransform: "uppercase",
+          color: "#5f74ff",
+        }}
+      >
+        Security · Performance · Reliability
+      </p>
+
+      <h1 style={{ fontSize: 32, lineHeight: 1.15, margin: "30px 0 16px" }}>
         A guardian watching your website, around the clock.
       </h1>
       <p style={{ fontSize: 18, color: "#aab6d4", margin: 0 }}>
-        We find security and health problems before attackers do, explain them in plain language,
-        and show you how to fix them. Passive, non-intrusive checks only.
+        Paznic continuously checks your site&apos;s security and health — SSL, uptime, security
+        headers and more — finds problems before attackers do, explains them in plain language, and
+        shows you exactly how to fix them. Passive, non-intrusive checks only.
       </p>
       <div style={{ marginTop: 36, display: "flex", gap: 12, justifyContent: "center" }}>
         <a

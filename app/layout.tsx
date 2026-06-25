@@ -11,7 +11,7 @@ const bodyStyle: React.CSSProperties = {
   minHeight: "100vh",
   fontFamily:
     'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
-  background: "radial-gradient(1200px 600px at 50% -10%, #16204a 0%, #0b1020 55%)",
+  background: "#000109",
   color: "#e7ecf3",
   lineHeight: 1.5,
 };
