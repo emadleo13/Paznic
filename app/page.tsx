@@ -6,14 +6,18 @@ export default function HomePage() {
       style={{
         maxWidth: 640,
         margin: "0 auto",
-        padding: "96px 24px",
+        padding: "56px 24px 96px",
         textAlign: "center",
       }}
     >
-      <div style={{ fontSize: 13, letterSpacing: 2, color: "#7c8db5", textTransform: "uppercase" }}>
-        Paznic
-      </div>
-      <h1 style={{ fontSize: 38, lineHeight: 1.15, margin: "12px 0 16px" }}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src="/logo.png"
+        alt="Paznic — your digital guardian"
+        width={300}
+        style={{ width: "100%", maxWidth: 300, height: "auto", margin: "0 auto" }}
+      />
+      <h1 style={{ fontSize: 32, lineHeight: 1.15, margin: "24px 0 16px" }}>
         A guardian watching your website, around the clock.
       </h1>
       <p style={{ fontSize: 18, color: "#aab6d4", margin: 0 }}>

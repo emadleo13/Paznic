@@ -25,6 +25,9 @@ export default async function DashboardLayout({ children }: { children: ReactNod
         <Link
           href="/dashboard"
           style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
             fontSize: 13,
             letterSpacing: 2,
             color: colors.faint,
@@ -32,6 +35,8 @@ export default async function DashboardLayout({ children }: { children: ReactNod
             textDecoration: "none",
           }}
         >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/shield.png" alt="" width={24} height={24} style={{ borderRadius: 5 }} />
           Paznic
         </Link>
         <div style={{ display: "flex", alignItems: "center", gap: 16 }}>

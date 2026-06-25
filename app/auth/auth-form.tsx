@@ -22,10 +22,14 @@ export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
 
   return (
     <main style={{ maxWidth: 400, margin: "0 auto", padding: "80px 24px" }}>
-      <div
-        style={{ fontSize: 13, letterSpacing: 2, color: colors.faint, textTransform: "uppercase" }}
-      >
-        Paznic
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src="/shield.png" alt="" width={32} height={32} style={{ borderRadius: 7 }} />
+        <span
+          style={{ fontSize: 13, letterSpacing: 2, color: colors.faint, textTransform: "uppercase" }}
+        >
+          Paznic
+        </span>
       </div>
       <h1 style={{ fontSize: 26, margin: "10px 0 24px" }}>
         {isSignin ? "Sign in" : "Create your account"}
