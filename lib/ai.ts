@@ -1,61 +1,83 @@
 /**
- * Provider-agnostic text completion for the Diagnostician.
+ * Provider-agnostic text completion for the Diagnostician, with an EXPLICIT
+ * switch so both API keys can live in the env at the same time:
  *
- * Cost strategy (pre-revenue): when OPENROUTER_API_KEY is set, use a FREE
- * OpenRouter model and spend nothing; otherwise fall back to the Anthropic
- * key (Haiku — the cheapest Claude). Once Paznic has paying customers, drop
- * OPENROUTER_API_KEY from the env and it switches back to Claude untouched.
+ *   AI_PROVIDER=openrouter → a FREE OpenRouter model. Default while testing —
+ *                            costs nothing.
+ *   AI_PROVIDER=anthropic  → Claude (env.anthropicModel). Higher quality; flip
+ *                            to this for real customers / once there's revenue.
  *
- * Both paths take one prompt and return raw text; the caller owns parsing
- * and validation, so swapping providers can't change scan behavior.
+ * If AI_PROVIDER is unset, we prefer the free OpenRouter path when its key is
+ * present, else Claude. If the chosen provider's key is missing we fall back to
+ * the other (with a warning) rather than hard-failing a scan.
+ *
+ * Both paths take one prompt and return raw text; the caller owns parsing and
+ * validation, so swapping providers can't change scan behavior.
  */
 
 import { claude, MODEL } from "./anthropic";
+import { env } from "./env";
 import { log } from "./logger";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
-/** A free-tier model; override with OPENROUTER_MODEL (must end in ":free" to stay free). */
-const OPENROUTER_DEFAULT_MODEL = "meta-llama/llama-3.3-70b-instruct:free";
+
+export type Provider = "openrouter" | "anthropic";
 
 export interface CompletionResult {
   text: string;
-  provider: "openrouter" | "anthropic";
+  provider: Provider;
   model: string;
 }
 
-export async function complete(prompt: string, maxTokens: number): Promise<CompletionResult> {
-  const openrouterKey = process.env.OPENROUTER_API_KEY?.trim();
-  if (openrouterKey) {
-    const model = process.env.OPENROUTER_MODEL?.trim() || OPENROUTER_DEFAULT_MODEL;
-    const res = await fetch(OPENROUTER_URL, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${openrouterKey}`,
-        "content-type": "application/json",
-        // Identifies the app on openrouter.ai rankings; not required.
-        "x-title": "Paznic",
-      },
-      body: JSON.stringify({
-        model,
-        max_tokens: maxTokens,
-        messages: [{ role: "user", content: prompt }],
-      }),
-    });
+/** Decide which provider to use from AI_PROVIDER + which keys are present. */
+export function resolveProvider(): Provider {
+  const explicit = env.ai.provider?.trim().toLowerCase();
+  const hasOpenrouter = Boolean(env.ai.openrouterApiKey?.trim());
+  const hasAnthropic = Boolean(process.env.ANTHROPIC_API_KEY?.trim());
 
-    if (!res.ok) {
-      const body = await res.text();
-      throw new Error(`openrouter ${res.status}: ${body.slice(0, 300)}`);
-    }
+  if (explicit === "anthropic") {
+    if (hasAnthropic) return "anthropic";
+    log.warn("AI_PROVIDER=anthropic but ANTHROPIC_API_KEY is missing — using openrouter");
+    return "openrouter";
+  }
+  if (explicit === "openrouter") {
+    if (hasOpenrouter) return "openrouter";
+    log.warn("AI_PROVIDER=openrouter but OPENROUTER_API_KEY is missing — using anthropic");
+    return "anthropic";
+  }
+  // Unset: prefer the free provider when its key exists (pre-revenue default).
+  return hasOpenrouter ? "openrouter" : "anthropic";
+}
 
-    const data = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const text = data.choices?.[0]?.message?.content ?? "";
-    if (!text) throw new Error("openrouter returned an empty completion");
+async function completeOpenrouter(prompt: string, maxTokens: number): Promise<CompletionResult> {
+  const model = env.ai.openrouterModel;
+  const res = await fetch(OPENROUTER_URL, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${env.ai.openrouterApiKey}`,
+      "content-type": "application/json",
+      "x-title": "Paznic",
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: maxTokens,
+      messages: [{ role: "user", content: prompt }],
+    }),
+  });
 
-    return { text, provider: "openrouter", model };
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`openrouter ${res.status}: ${body.slice(0, 300)}`);
   }
 
+  const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+  const text = data.choices?.[0]?.message?.content ?? "";
+  if (!text) throw new Error("openrouter returned an empty completion");
+
+  return { text, provider: "openrouter", model };
+}
+
+async function completeAnthropic(prompt: string, maxTokens: number): Promise<CompletionResult> {
   const res = await claude().messages.create({
     model: MODEL,
     max_tokens: maxTokens,
@@ -65,7 +87,14 @@ export async function complete(prompt: string, maxTokens: number): Promise<Compl
   return { text, provider: "anthropic", model: MODEL };
 }
 
+export async function complete(prompt: string, maxTokens: number): Promise<CompletionResult> {
+  return resolveProvider() === "openrouter"
+    ? completeOpenrouter(prompt, maxTokens)
+    : completeAnthropic(prompt, maxTokens);
+}
+
 export function logProviderChoice(): void {
-  const provider = process.env.OPENROUTER_API_KEY ? "openrouter (free tier)" : `anthropic (${MODEL})`;
-  log.info("ai provider", { provider });
+  const provider = resolveProvider();
+  const model = provider === "openrouter" ? env.ai.openrouterModel : MODEL;
+  log.info("ai provider", { provider, model });
 }

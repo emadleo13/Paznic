@@ -42,6 +42,17 @@ export const env = {
   anthropicModel: optional("ANTHROPIC_MODEL") ?? "claude-sonnet-4-6",
   appUrl: optional("APP_URL") ?? "http://localhost:3000",
 
+  // ── AI provider switch ─────────────────────────────────────────────────────
+  // Both keys can be set at once; AI_PROVIDER decides which one is used.
+  //   AI_PROVIDER=openrouter → free model (default, for testing)
+  //   AI_PROVIDER=anthropic  → Claude (higher quality, for real customers)
+  // Unset → prefer openrouter when its key exists, else anthropic.
+  ai: {
+    provider: optional("AI_PROVIDER"),
+    openrouterApiKey: optional("OPENROUTER_API_KEY"),
+    openrouterModel: optional("OPENROUTER_MODEL") ?? "meta-llama/llama-3.3-70b-instruct:free",
+  },
+
   // ── Optional integrations ──────────────────────────────────────────────────
   email: {
     resendApiKey: optional("RESEND_API_KEY"),
