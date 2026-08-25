@@ -66,11 +66,19 @@ export async function selectDueSites(tier: ScanFrequency): Promise<SiteWithPlan[
   return (data ?? []) as SiteWithPlan[];
 }
 
+export interface ScanOptions {
+  /** Run the AI layer even when the plan says no — used ONCE for a site's
+   *  first scan so a free-tier customer sees the plain-language value
+   *  immediately instead of a bare list of technical findings. */
+  forceAi?: boolean;
+}
+
 export async function scanSite(
   site: Site,
   plan: PlanTier,
   trigger: "cron" | "manual",
   accountEmail: string | null = null,
+  options: ScanOptions = {},
 ): Promise<ScanOutcome> {
   const client = db();
   const checks = PLANS[plan].checks;
@@ -92,7 +100,8 @@ export async function scanSite(
     // Diagnostician: ONE batched Claude call, only for new/changed findings on
     // AI-enabled plans — the diff gate is the cost control.
     let explanations: Explanation[] = [];
-    if (PLANS[plan].aiExplanations && diff.needsAi.length > 0) {
+    const aiEnabled = options.forceAi === true || PLANS[plan].aiExplanations;
+    if (aiEnabled && diff.needsAi.length > 0) {
       explanations = await explainFindings(site, diff.needsAi);
       if (explanations.length > 0) await persistExplanations(site.id, explanations);
     }
@@ -171,4 +180,76 @@ export async function runSentinel(tier: ScanFrequency): Promise<ScanOutcome[]> {
     outcomes.push(...results);
   }
   return outcomes;
+}
+
+// ── On-demand scanning (the "Scan now" button and the first scan after a
+//    domain is verified). Cron scanning stays untouched above.
+// ───────────────────────────────────────────────────────────────────────────
+
+/** Minimum gap between customer-triggered scans, so the button can't be used
+ *  to hammer a target site (or our AI budget). The first scan is exempt. */
+export const MANUAL_SCAN_COOLDOWN_MS = 10 * 60 * 1000;
+
+export type OnDemandResult =
+  | { ok: true; outcome: ScanOutcome; firstScan: boolean }
+  | { ok: false; reason: string; retryAfterMs?: number };
+
+/**
+ * Scan one site on demand. Loads the site with the service role, so the CALLER
+ * is responsible for proving ownership (the route checks the session user
+ * against account_id). Enforces the same two gates as cron:
+ *   - the site must be verified (the legal boundary, roadmap §2)
+ *   - the site must be active
+ * plus a cooldown that cron does not need.
+ */
+export async function scanSiteOnDemand(
+  siteId: string,
+  opts: { ignoreCooldown?: boolean } = {},
+): Promise<OnDemandResult> {
+  const client = db();
+
+  const { data, error } = await client
+    .from("sites")
+    .select("*, accounts(plan, email)")
+    .eq("id", siteId)
+    .maybeSingle();
+  if (error || !data) return { ok: false, reason: "Site not found." };
+
+  const site = data as SiteWithPlan;
+  if (!site.verified) {
+    return { ok: false, reason: "Verify ownership of this domain before scanning it." };
+  }
+  if (site.status !== "active") {
+    return { ok: false, reason: "This site is paused. Resume it to run scans." };
+  }
+
+  // A site with no completed scan yet gets the AI explanations regardless of
+  // plan — the one-time "here is what we actually do for you" moment.
+  const { count: completedScans } = await client
+    .from("scans")
+    .select("id", { count: "exact", head: true })
+    .eq("site_id", siteId)
+    .eq("status", "completed");
+  const firstScan = (completedScans ?? 0) === 0;
+
+  if (!firstScan && !opts.ignoreCooldown && site.last_scan_at) {
+    const elapsed = Date.now() - new Date(site.last_scan_at).getTime();
+    if (elapsed < MANUAL_SCAN_COOLDOWN_MS) {
+      return {
+        ok: false,
+        reason: "This site was scanned very recently. Please wait a few minutes before scanning again.",
+        retryAfterMs: MANUAL_SCAN_COOLDOWN_MS - elapsed,
+      };
+    }
+  }
+
+  const outcome = await scanSite(
+    site,
+    site.accounts?.plan ?? "free",
+    "manual",
+    site.accounts?.email ?? null,
+    { forceAi: firstScan },
+  );
+
+  return { ok: true, outcome, firstScan };
 }

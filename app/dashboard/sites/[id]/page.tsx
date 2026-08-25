@@ -6,6 +6,7 @@ import { verificationInstructions } from "@/lib/verification";
 import { colors, page, card, SEVERITY_COLOR } from "@/lib/ui";
 import { SEVERITY_EMOJI } from "@/lib/severity";
 import { VerifyPanel } from "./verify-panel";
+import { ScanButton } from "./scan-button";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -150,9 +151,12 @@ export default async function SiteDetailPage({ params }: { params: { id: string 
           </div>
         </div>
         {site.verified ? (
-          <div style={{ textAlign: "right" }}>
-            <div style={{ fontSize: 30, fontWeight: 700 }}>{site.security_score ?? "—"}</div>
-            <div style={{ fontSize: 11, color: colors.faint, letterSpacing: 1 }}>SCORE</div>
+          <div style={{ display: "flex", alignItems: "center", gap: 20 }}>
+            <ScanButton siteId={site.id} hasScans={scans.length > 0} />
+            <div style={{ textAlign: "right" }}>
+              <div style={{ fontSize: 30, fontWeight: 700 }}>{site.security_score ?? "—"}</div>
+              <div style={{ fontSize: 11, color: colors.faint, letterSpacing: 1 }}>SCORE</div>
+            </div>
           </div>
         ) : null}
       </div>
@@ -199,7 +203,10 @@ export default async function SiteDetailPage({ params }: { params: { id: string 
           <section style={{ marginTop: 28 }}>
             <h2 style={{ fontSize: 18 }}>Scan history</h2>
             {scans.length === 0 ? (
-              <p style={{ color: colors.faint }}>No scans yet — the next scheduled run will populate this.</p>
+              <p style={{ color: colors.faint }}>
+                No scans yet — press <strong>Run the first scan</strong> above, or wait for the next
+                scheduled run.
+              </p>
             ) : (
               <div style={{ display: "grid", gap: 8 }}>
                 {scans.map((s) => (

@@ -23,7 +23,9 @@ export function VerifyButton({ token }: { token: string }) {
         setMessage(
           data.method === "already"
             ? `${data.domain} is already verified. Scans are running.`
-            : `Verified ${data.domain}. Scans will begin automatically — your first report is on its way.`,
+            : data.first_scan
+              ? `Verified ${data.domain}. We already ran the first scan — security score ${data.first_scan.score}. Sign in to see the full report.`
+              : `Verified ${data.domain}. Scans will begin automatically — your first report is on its way.`,
         );
       } else {
         setState("fail");
@@ -56,7 +58,11 @@ export function VerifyButton({ token }: { token: string }) {
           transition: "background 120ms ease",
         }}
       >
-        {verified ? "✓ Verified" : state === "checking" ? "Checking…" : "Verify now"}
+        {verified
+          ? "✓ Verified"
+          : state === "checking"
+            ? "Checking & running first scan…"
+            : "Verify now"}
       </button>
       {message ? (
         <p

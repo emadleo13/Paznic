@@ -11,21 +11,31 @@ tries to break in) and requires **proven domain ownership** before any scan.
 
 ## Status
 
-🚧 Phase 1 (scan engine) built: all five MVP check modules, findings diff engine, scoring,
-Supabase schema, and the sentinel cron route. Try it locally (no DB needed):
+Live at **paznic.vercel.app**. Phases 0–4 built: scan engine (5 passive checks, findings diff,
+scoring), AI layer (Diagnostician + Herald alerts), auth + domain verification, customer dashboard.
+Outbound `node:tls` / `node:dns` are confirmed working on Vercel serverless.
+
+Customers can add a domain, verify ownership, and get a scored, plain-language report immediately —
+verification triggers a first scan, and every site has a **Scan now** button.
+
+Try the engine locally (no DB needed):
 
 ```bash
 npm install
 npm run scan:local -- example.com
 ```
 
-Next: apply `supabase/schema.sql` to a Supabase project, deploy to Vercel, hit `/api/spike`
-(Phase 0 outbound TLS/DNS smoke test), then Phase 2 — the Diagnostician AI layer.
+**Not yet built / not yet on:** Stripe billing (Phase 5 — nothing can be charged until it exists),
+Romanian-language reports, weekly digests (Insight), pricing + legal pages.
 
-See **[docs/ROADMAP.md](docs/ROADMAP.md)** for the full business + technical plan: product framing,
-market/pricing, MVP checks (SSL, security headers, uptime, CMS version, email DNS records),
-architecture, database schema, scan pipeline, auth + domain verification, Stripe billing, and the
-phased build order.
+**Before onboarding a customer, three things must be switched on:**
+
+1. **Scheduling** — run `supabase/cron.sql` in the Supabase SQL editor. Until those three pg_cron
+   jobs exist, *no automatic scan runs at all*. Step 0 of that file diagnoses the current state.
+2. **Email** — set `RESEND_API_KEY` and an `EMAIL_FROM` on a Resend-verified domain, or alerts are
+   silently dropped (see `.env.example`).
+3. **`APP_URL`** — must be the production https origin in Vercel's env vars, or verification links
+   point at localhost.
 
 ## Architecture (at a glance)
 
@@ -39,5 +49,6 @@ Agents: **Foreman** (scheduler) · **Sentinel** (scanner) · **Diagnostician** (
 
 ## Next step
 
-Customer discovery (Romania + English-speaking markets) + Phase 0 spike (verify outbound TLS/DNS on
-a Vercel Node function). See roadmap §6 and §9.
+Customer discovery (Romania + English-speaking markets): get 5–10 small-business site owners onto
+the free tier and find out what they'd pay. Stripe (Phase 5) is ~2–3 days of work and is worth
+building the moment someone says yes — not before. See roadmap §6 and §9.

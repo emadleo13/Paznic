@@ -7,7 +7,8 @@
 
 import { diffFindings } from "../lib/findings";
 import { shouldAlert } from "../lib/agents/herald";
-import type { Finding, RawFinding } from "../lib/types";
+import { computeScore } from "../lib/scoring";
+import type { Finding, RawFinding, SecurityCheckType } from "../lib/types";
 
 let failures = 0;
 
@@ -133,6 +134,35 @@ console.log("\nshouldAlert:");
     shouldAlert({ newOrChanged: [raw("a", "yellow")], score: 40, previousScore: null }),
     false,
   );
+}
+
+console.log("\ncomputeScore (per-check penalty caps):");
+{
+  const f = (check_type: SecurityCheckType, severity: RawFinding["severity"]) =>
+    ({ check_type, severity }) as Pick<RawFinding, "check_type" | "severity">;
+
+  check("no findings → 100", computeScore([]), 100);
+  check("green findings never cost points", computeScore([f("ssl", "green"), f("uptime", "green")]), 100);
+  check("single yellow header → 92", computeScore([f("headers", "yellow")]), 92);
+
+  // The regression this cap exists for: five missing headers used to cost 40
+  // points (plus a 25-point aggregate finding) and drop a healthy site to 35.
+  const fiveHeaders = Array.from({ length: 5 }, () => f("headers", "yellow"));
+  check("five missing headers capped at 25 → 75", computeScore(fiveHeaders), 75);
+  check(
+    "headers cap does not spill onto other checks",
+    computeScore([...fiveHeaders, f("dns_email", "yellow")]),
+    67,
+  );
+
+  // uptime/ssl stay uncapped — a down site or an expired cert should hurt.
+  check("site down (red uptime) → 75", computeScore([f("uptime", "red")]), 75);
+  check(
+    "down + expired cert → 50",
+    computeScore([f("uptime", "red"), f("ssl", "red")]),
+    50,
+  );
+  check("score floors at 0", computeScore(Array.from({ length: 9 }, () => f("uptime", "red"))), 0);
 }
 
 console.log(failures === 0 ? "\nAll tests passed.\n" : `\n${failures} test(s) FAILED.\n`);

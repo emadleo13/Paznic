@@ -80,6 +80,8 @@ export async function getVerificationView(token: string): Promise<VerificationVi
 export interface VerificationResult {
   ok: boolean;
   domain?: string;
+  /** Set on success so the caller can kick off the site's first scan. */
+  site_id?: string;
   method?: "dns_txt" | "file" | "already";
   reason?: string;
 }
@@ -98,7 +100,9 @@ export async function runVerification(token: string): Promise<VerificationResult
 
   const row = data as any;
   const site = row.sites;
-  if (site.verified) return { ok: true, domain: site.domain, method: "already" };
+  if (site.verified) {
+    return { ok: true, domain: site.domain, site_id: row.site_id, method: "already" };
+  }
   if (new Date(row.expires_at) < new Date()) {
     return { ok: false, domain: site.domain, reason: "This verification link has expired. Request a new one." };
   }
@@ -119,5 +123,5 @@ export async function runVerification(token: string): Promise<VerificationResult
   await client.from("sites").update({ verified: true, verified_at: now }).eq("id", row.site_id);
   await client.from("site_verifications").update({ status: "verified", method }).eq("id", row.id);
   log.info("site verified", { domain: site.domain, method });
-  return { ok: true, domain: site.domain, method };
+  return { ok: true, domain: site.domain, site_id: row.site_id, method };
 }

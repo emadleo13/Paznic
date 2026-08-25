@@ -24,8 +24,12 @@ export function VerifyPanel({ token, instructions }: { token: string; instructio
       const data = await res.json();
       if (data.ok) {
         setState("ok");
-        setMessage("Verified! Scans will begin automatically. Refreshing…");
-        setTimeout(() => window.location.reload(), 1200);
+        setMessage(
+          data.first_scan
+            ? `Verified! First scan done — your security score is ${data.first_scan.score}. Refreshing…`
+            : "Verified! Scans will begin automatically. Refreshing…",
+        );
+        setTimeout(() => window.location.reload(), 1400);
       } else {
         setState("fail");
         setMessage(data.reason ?? "Verification failed. Please try again.");
@@ -70,7 +74,11 @@ export function VerifyPanel({ token, instructions }: { token: string; instructio
             opacity: state === "checking" ? 0.7 : 1,
           }}
         >
-          {state === "ok" ? "✓ Verified" : state === "checking" ? "Checking…" : "Verify now"}
+          {state === "ok"
+          ? "✓ Verified"
+          : state === "checking"
+            ? "Checking & running first scan…"
+            : "Verify now"}
         </button>
         {message ? (
           <p

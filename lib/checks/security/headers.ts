@@ -1,7 +1,8 @@
 /**
  * Security headers check. Grades the response headers already captured by the
  * shared homepage probe (no extra request). Emits one finding per missing or
- * weak header plus an aggregate A–F grade finding.
+ * weak header. The A–F grade is display-only (headersGrade) — never a finding,
+ * so it can't double-count what the per-header findings already report.
  */
 
 import type { RawFinding, Site } from "../../types";
@@ -74,13 +75,24 @@ const RULES: HeaderRule[] = [
 
 const GRADE_BY_MISSING = ["A", "B", "C", "D", "E", "F"] as const;
 
+/** Display-only A–F grade derived from the missing-header findings of a scan. */
+export function headersGrade(findings: RawFinding[]): { grade: string; present: number; total: number } {
+  const missing = findings.filter(
+    (f) => f.check_type === "headers" && f.fingerprint.endsWith(":missing"),
+  ).length;
+  return {
+    grade: GRADE_BY_MISSING[Math.min(missing, GRADE_BY_MISSING.length - 1)],
+    present: RULES.length - missing,
+    total: RULES.length,
+  };
+}
+
 export function runHeaders(site: Site, probe: HttpProbe): RawFinding[] {
   // No response → uptime already reports red; nothing to grade here.
   if (!probe.ok || probe.status === null) return [];
 
   const findings: RawFinding[] = [];
   const csp = probe.headers["content-security-policy"] ?? "";
-  let missing = 0;
 
   for (const rule of RULES) {
     let value = probe.headers[rule.header];
@@ -91,7 +103,6 @@ export function runHeaders(site: Site, probe: HttpProbe): RawFinding[] {
     }
 
     if (!value) {
-      missing++;
       findings.push({
         check_type: "headers",
         fingerprint: `header:${rule.header}:missing`,
@@ -131,19 +142,12 @@ export function runHeaders(site: Site, probe: HttpProbe): RawFinding[] {
     }
   }
 
-  const grade = GRADE_BY_MISSING[Math.min(missing, GRADE_BY_MISSING.length - 1)];
-  findings.push({
-    check_type: "headers",
-    fingerprint: "headers:grade",
-    severity: missing === 0 ? "green" : missing >= 4 ? "red" : "yellow",
-    title: `Security headers grade: ${grade} (${RULES.length - missing}/${RULES.length} present)`,
-    evidence: {
-      grade,
-      present: RULES.length - missing,
-      total: RULES.length,
-      url: probe.url,
-    },
-  });
+  // A summary "grade" finding used to be emitted here. It was removed: it
+  // double-counted problems the per-header findings already report (both in the
+  // score and in the alert email, where 4+ missing headers raised a RED
+  // "urgent" alert on an otherwise healthy site). The headline number the
+  // customer needs is the security score; the detail is the list below it.
+  // The grade stays available for display via headersGrade().
 
   return findings;
 }

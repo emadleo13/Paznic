@@ -3,13 +3,21 @@
  * we run the live DNS/file check and flip sites.verified on success. No auth
  * needed — it can only succeed if the caller actually controls the domain.
  *
- * Node runtime: node:dns lookups.
+ * On a successful FIRST verification we immediately run the site's first scan
+ * (with AI explanations, whatever the plan) so the customer sees a real report
+ * seconds after verifying instead of waiting for the next cron tier. The scan
+ * is best-effort: if it fails, verification still succeeded.
+ *
+ * Node runtime: node:dns lookups + the scan's node:tls/node:dns checks.
  */
 
 import { runVerification } from "@/lib/verification";
+import { scanSiteOnDemand } from "@/lib/agents/sentinel";
+import { log } from "@/lib/logger";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 export async function POST(req: Request): Promise<Response> {
   let body: { token?: string };
@@ -23,5 +31,24 @@ export async function POST(req: Request): Promise<Response> {
   if (!token) return Response.json({ ok: false, reason: "token is required" }, { status: 400 });
 
   const result = await runVerification(token);
-  return Response.json(result, { status: result.ok ? 200 : 400 });
+  if (!result.ok) return Response.json(result, { status: 400 });
+
+  // Welcome scan — only for a domain that was just verified, never on repeat
+  // "already verified" calls (which would let anyone with the link re-scan).
+  let firstScan: { score: number | null; findings: number } | null = null;
+  if (result.method !== "already" && result.site_id) {
+    try {
+      const scan = await scanSiteOnDemand(result.site_id);
+      if (scan.ok && scan.outcome.status === "completed") {
+        firstScan = { score: scan.outcome.score, findings: scan.outcome.findings };
+      }
+    } catch (err) {
+      log.error("welcome scan failed (verification still succeeded)", {
+        site_id: result.site_id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  return Response.json({ ...result, first_scan: firstScan });
 }
