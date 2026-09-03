@@ -73,7 +73,7 @@ export async function sendAlertIfNeeded(input: AlertInput): Promise<boolean> {
   return sent;
 }
 
-function buildAlertHtml(input: AlertInput): string {
+export function buildAlertHtml(input: AlertInput): string {
   const { site, score, previousScore } = input;
 
   const rows = [...input.activeFindings]
