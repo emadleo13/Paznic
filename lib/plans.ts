@@ -10,6 +10,13 @@ export type ScanFrequency = "weekly" | "daily" | "hourly";
 
 export interface PlanConfig {
   tier: PlanTier;
+  /** Customer-facing name. */
+  label: string;
+  /** Price in EUR per month. Drives the pricing page; the Stripe price IDs in
+   *  the webhook must be kept in sync with these. */
+  priceEur: number;
+  /** One line explaining who this plan is for. */
+  audience: string;
   frequency: ScanFrequency;
   checks: SecurityCheckType[];
   maxSites: number;
@@ -28,6 +35,9 @@ const ALL_CHECKS: SecurityCheckType[] = [
 export const PLANS: Record<PlanTier, PlanConfig> = {
   free: {
     tier: "free",
+    label: "Free",
+    priceEur: 0,
+    audience: "One site, checked every week. Enough to know if something breaks.",
     frequency: "weekly",
     checks: ["uptime", "ssl", "headers"],
     maxSites: 1,
@@ -35,6 +45,9 @@ export const PLANS: Record<PlanTier, PlanConfig> = {
   },
   starter: {
     tier: "starter",
+    label: "Starter",
+    priceEur: 9,
+    audience: "For a business whose website is how customers find and trust it.",
     frequency: "daily",
     checks: ["uptime", "ssl", "headers", "dns_email", "cms_version"],
     maxSites: 5,
@@ -42,6 +55,9 @@ export const PLANS: Record<PlanTier, PlanConfig> = {
   },
   pro: {
     tier: "pro",
+    label: "Pro",
+    priceEur: 29,
+    audience: "For agencies and anyone responsible for other people's sites.",
     frequency: "hourly",
     checks: ALL_CHECKS,
     maxSites: 25,
@@ -55,3 +71,21 @@ export function plansForFrequency(freq: ScanFrequency): PlanTier[] {
     .filter((p) => p.frequency === freq)
     .map((p) => p.tier);
 }
+
+/** How often each plan is scanned, in words the customer uses. */
+export const FREQUENCY_LABEL: Record<ScanFrequency, string> = {
+  weekly: "Every week",
+  daily: "Every day",
+  hourly: "Every hour",
+};
+
+/** What each check actually looks at, for the pricing/marketing pages. */
+export const CHECK_LABEL: Record<SecurityCheckType, string> = {
+  uptime: "Site up or down",
+  ssl: "SSL certificate & expiry",
+  headers: "Security headers",
+  dns_email: "Email spoofing protection (SPF, DKIM, DMARC)",
+  cms_version: "Outdated CMS versions",
+};
+
+export const PLAN_ORDER: PlanTier[] = ["free", "starter", "pro"];

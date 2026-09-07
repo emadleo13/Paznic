@@ -1,8 +1,17 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": [
+    "fra1"
+  ],
   "functions": {
-    "app/api/agents/sentinel/route.ts": { "maxDuration": 60 },
-    "app/api/sites/[id]/scan/route.ts": { "maxDuration": 60 },
-    "app/api/sites/verify/route.ts": { "maxDuration": 60 }
+    "app/api/agents/sentinel/route.ts": {
+      "maxDuration": 60
+    },
+    "app/api/sites/[id]/scan/route.ts": {
+      "maxDuration": 60
+    },
+    "app/api/sites/verify/route.ts": {
+      "maxDuration": 60
+    }
   }
 }
