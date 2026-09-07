@@ -18,6 +18,7 @@ import { complete } from "../ai";
 import { db } from "../supabase";
 import { log } from "../logger";
 import type { RawFinding, Site } from "../types";
+import { DEFAULT_LANGUAGE, languageName, type Language } from "../i18n";
 
 const ExplanationSchema = z.object({
   fingerprint: z.string(),
@@ -37,7 +38,7 @@ const MAX_TOKENS = 3000;
 export async function explainFindings(
   site: Site,
   findings: RawFinding[],
-  language = "en",
+  language: Language = DEFAULT_LANGUAGE,
 ): Promise<Explanation[]> {
   if (findings.length === 0) return [];
 
@@ -55,7 +56,10 @@ export async function explainFindings(
   const prompt = [
     `You are Paznic, a website security advisor for small-business owners with NO technical background.`,
     `Site: ${site.domain}`,
-    `Language for ALL output text: ${language}`,
+    `Write ALL output text in ${languageName(language)}. Every explanation and every`,
+    `remediation step must be in ${languageName(language)} — do not answer in English unless`,
+    `${languageName(language)} IS English. Keep technical product names (WordPress, SPF, DKIM,`,
+    `HSTS) in their original form; translate everything around them.`,
     ``,
     `For each security finding below, write:`,
     `- "explanation": 2-3 sentences in plain language. What is wrong, and what could realistically happen if ignored (no fear-mongering, no jargon — if a technical term is unavoidable, explain it in brackets).`,
@@ -70,7 +74,7 @@ export async function explainFindings(
 
   try {
     const { text, provider, model } = await complete(prompt, MAX_TOKENS);
-    log.info("diagnostician completion", { site: site.domain, provider, model });
+    log.info("diagnostician completion", { site: site.domain, provider, model, language });
 
     const parsed = ResponseSchema.safeParse(JSON.parse(stripFences(text)));
     if (!parsed.success) {

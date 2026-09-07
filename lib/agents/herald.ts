@@ -14,6 +14,7 @@ import { SEVERITY_EMOJI, SEVERITY_RANK } from "../severity";
 import { scoreLabel } from "../scoring";
 import type { Explanation } from "./diagnostician";
 import type { Finding, RawFinding, Site } from "../types";
+import { DEFAULT_LANGUAGE, t, type Language } from "../i18n";
 
 const SCORE_DROP_THRESHOLD = 15;
 
@@ -29,6 +30,8 @@ export interface AlertInput {
   activeFindings: Finding[];
   /** AI text generated this scan, keyed by fingerprint. */
   explanations: Map<string, Explanation>;
+  /** Language the customer reads reports in. */
+  language?: Language;
 }
 
 export function shouldAlert(input: Pick<AlertInput, "newOrChanged" | "score" | "previousScore">): boolean {
@@ -49,12 +52,13 @@ export async function sendAlertIfNeeded(input: AlertInput): Promise<boolean> {
     return false;
   }
 
+  const strings = t(input.language ?? DEFAULT_LANGUAGE);
   const html = buildAlertHtml(input);
   const reds = input.newOrChanged.filter((f) => f.severity === "red").length;
   const subject =
     reds > 0
-      ? `🔴 ${input.site.domain}: ${reds} urgent security issue${reds > 1 ? "s" : ""} found`
-      : `⚠️ ${input.site.domain}: security score dropped to ${input.score}`;
+      ? strings.urgentSubject(input.site.domain, reds)
+      : strings.scoreDropSubject(input.site.domain, input.score);
 
   const sent = await sendEmail({ to: input.accountEmail, subject, html });
 
@@ -75,6 +79,7 @@ export async function sendAlertIfNeeded(input: AlertInput): Promise<boolean> {
 
 export function buildAlertHtml(input: AlertInput): string {
   const { site, score, previousScore } = input;
+  const strings = t(input.language ?? DEFAULT_LANGUAGE);
 
   const rows = [...input.activeFindings]
     .filter((f) => f.severity !== "green")
@@ -89,27 +94,24 @@ export function buildAlertHtml(input: AlertInput): string {
           <td style="padding:12px;border-bottom:1px solid #eee">
             <strong>${escapeHtml(f.title)}</strong>
             ${explanation ? `<p style="margin:6px 0;color:#444">${escapeHtml(explanation)}</p>` : ""}
-            ${remediation ? `<p style="margin:6px 0;color:#0a6c3c"><strong>How to fix:</strong> ${escapeHtml(remediation)}</p>` : ""}
+            ${remediation ? `<p style="margin:6px 0;color:#0a6c3c"><strong>${escapeHtml(strings.howToFix)}:</strong> ${escapeHtml(remediation)}</p>` : ""}
           </td>
         </tr>`;
     })
     .join("");
 
   const trend =
-    previousScore !== null && previousScore !== score
-      ? ` (was ${previousScore})`
-      : "";
+    previousScore !== null && previousScore !== score ? strings.was(previousScore) : "";
 
   return `
   <div style="font-family:system-ui,sans-serif;max-width:640px;margin:0 auto">
-    <h2 style="margin-bottom:4px">Paznic security alert — ${escapeHtml(site.domain)}</h2>
+    <h2 style="margin-bottom:4px">${escapeHtml(strings.alertHeading(site.domain))}</h2>
     <p style="font-size:18px;margin-top:0">
-      Security score: <strong>${score}/100</strong>${trend} — ${scoreLabel(score)}
+      ${escapeHtml(strings.securityScore)}: <strong>${score}/100</strong>${trend} — ${escapeHtml(strings.scoreLabel[scoreLabel(score)])}
     </p>
     <table style="border-collapse:collapse;width:100%">${rows}</table>
     <p style="color:#888;font-size:12px;margin-top:24px">
-      Paznic watches ${escapeHtml(site.domain)} around the clock with passive, non-intrusive checks.
-      You're receiving this because something urgent changed since the last scan.
+      ${escapeHtml(strings.footer(site.domain))}
     </p>
   </div>`;
 }

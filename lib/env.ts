@@ -50,7 +50,11 @@ export const env = {
   ai: {
     provider: optional("AI_PROVIDER"),
     openrouterApiKey: optional("OPENROUTER_API_KEY"),
-    openrouterModel: optional("OPENROUTER_MODEL") ?? "meta-llama/llama-3.3-70b-instruct:free",
+    // NOTE: OpenRouter's ":free" model slugs are withdrawn without notice — the
+    // previous default and the one that was configured in production both
+    // started returning 404 "unavailable for free". Treat any free model as a
+    // testing convenience, never as something a customer depends on.
+    openrouterModel: optional("OPENROUTER_MODEL") ?? "nvidia/nemotron-3-super-120b-a12b:free",
   },
 
   // ── Optional integrations ──────────────────────────────────────────────────

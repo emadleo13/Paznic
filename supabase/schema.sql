@@ -45,6 +45,7 @@ create table if not exists accounts (
   id                      uuid primary key references auth.users(id) on delete cascade,
   email                   text not null,
   plan                    plan_tier not null default 'free',
+  language                text not null default 'en',   -- report language: en | ro
   stripe_customer_id      text unique,
   stripe_subscription_id  text,
   subscription_status     text,

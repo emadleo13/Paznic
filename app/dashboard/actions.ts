@@ -7,6 +7,7 @@ import { db } from "@/lib/supabase";
 import { generateToken } from "@/lib/verification";
 import { PLANS } from "@/lib/plans";
 import type { PlanTier } from "@/lib/types";
+import { toLanguage } from "@/lib/i18n";
 
 export type AddSiteState = { error?: string } | null;
 
@@ -73,4 +74,19 @@ export async function addSite(_prev: AddSiteState, formData: FormData): Promise<
 
   revalidatePath("/dashboard");
   redirect(`/dashboard/sites/${siteId}`);
+}
+
+/**
+ * Report language — the language the AI writes findings in and the alert email
+ * is sent in. Stored on the account, so it applies to every site the customer
+ * owns.
+ */
+export async function setLanguage(formData: FormData): Promise<void> {
+  const user = await currentUser();
+  if (!user) return;
+
+  const language = toLanguage(formData.get("language"));
+
+  await db().from("accounts").update({ language }).eq("id", user.id);
+  revalidatePath("/dashboard");
 }

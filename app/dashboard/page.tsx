@@ -2,6 +2,8 @@ import Link from "next/link";
 import { supabaseServer } from "@/lib/supabase-server";
 import { colors, page, card } from "@/lib/ui";
 import { AddSiteForm } from "./add-site-form";
+import { LanguageForm } from "./language-form";
+import { toLanguage } from "@/lib/i18n";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Your sites — Paznic" };
@@ -39,6 +41,9 @@ export default async function DashboardPage() {
     .select("id, domain, verified, security_score, last_scan_at, status")
     .order("created_at", { ascending: true });
   const sites = (data ?? []) as SiteRow[];
+
+  const { data: account } = await supabase.from("accounts").select("language").maybeSingle();
+  const language = toLanguage((account as { language?: string } | null)?.language);
 
   return (
     <main style={page}>
@@ -86,6 +91,14 @@ export default async function DashboardPage() {
           ))}
         </div>
       )}
+
+      <section style={{ ...card, marginTop: 32 }}>
+        <h2 style={{ fontSize: 15, margin: "0 0 6px" }}>Report language</h2>
+        <p style={{ color: colors.faint, fontSize: 13, margin: "0 0 12px" }}>
+          Findings and alert emails are written in this language.
+        </p>
+        <LanguageForm current={language} />
+      </section>
     </main>
   );
 }
