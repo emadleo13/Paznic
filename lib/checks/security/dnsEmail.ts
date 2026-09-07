@@ -8,13 +8,36 @@ import { Resolver } from "node:dns/promises";
 import type { RawFinding, Site } from "../../types";
 
 const LOOKUP_TIMEOUT_MS = 5_000;
-const DKIM_SELECTORS = ["default", "google", "selector1", "selector2", "k1", "mail"];
+/**
+ * DKIM selectors to probe, by provider. DKIM has no discovery mechanism — the
+ * selector is chosen by the sending provider — so the only passive check
+ * available is to try the well-known ones.
+ *
+ * Keep this list generous: a missed selector produces a "no DKIM" warning on a
+ * domain that is correctly configured, and a false alarm on a security report
+ * costs more trust than a missed finding (roadmap §8 risk 4). Found by
+ * dogfooding: paznic.eu signs with the "resend" selector, which this list did
+ * not have, so Paznic warned about its own correctly-configured domain.
+ */
+const DKIM_SELECTORS = [
+  "resend",                       // Resend
+  "google",                       // Google Workspace
+  "selector1", "selector2",       // Microsoft 365
+  "s1", "s2",                     // SendGrid
+  "k1", "mandrill",               // Mailchimp / Mandrill
+  "pm",                           // Postmark
+  "zoho",                         // Zoho
+  "fm1", "fm2",                   // Fastmail
+  "protonmail",                   // Proton
+  "smtp",                         // Mailgun
+  "default", "dkim", "mail",      // generic / self-hosted
+];
 
 export async function runDnsEmail(site: Site): Promise<RawFinding[]> {
   const resolver = new Resolver({ timeout: LOOKUP_TIMEOUT_MS, tries: 2 });
   const domain = site.domain.replace(/^www\./, "");
 
-  const [spfRecords, dmarcRecords, dkimFound, hasMx] = await Promise.all([
+  const [spfRecords, dmarcRecords, dkimSelector, hasMx] = await Promise.all([
     txt(resolver, domain),
     txt(resolver, `_dmarc.${domain}`),
     probeDkim(resolver, domain),
@@ -89,7 +112,7 @@ export async function runDnsEmail(site: Site): Promise<RawFinding[]> {
     }
   }
 
-  if (!dkimFound) {
+  if (!dkimSelector) {
     findings.push({
       check_type: "dns_email",
       fingerprint: "dns_email:dkim_not_found",
@@ -107,7 +130,7 @@ export async function runDnsEmail(site: Site): Promise<RawFinding[]> {
       fingerprint: "dns_email:ok",
       severity: "green",
       title: "Email security records look good (SPF, DKIM and DMARC present)",
-      evidence: { domain, spf, dmarc },
+      evidence: { domain, spf, dmarc, dkim_selector: dkimSelector },
     });
   }
 
@@ -132,12 +155,13 @@ async function hasMxRecords(resolver: Resolver, domain: string): Promise<boolean
   }
 }
 
-async function probeDkim(resolver: Resolver, domain: string): Promise<boolean> {
+/** Returns the selector that matched, or null when none did. */
+async function probeDkim(resolver: Resolver, domain: string): Promise<string | null> {
   const probes = DKIM_SELECTORS.map(async (sel) => {
     const records = await txt(resolver, `${sel}._domainkey.${domain}`);
-    return records.some((r) => /v=DKIM1|k=rsa|p=/i.test(r));
+    return records.some((r) => /v=DKIM1|k=rsa|p=/i.test(r)) ? sel : null;
   });
-  return (await Promise.all(probes)).some(Boolean);
+  return (await Promise.all(probes)).find((sel) => sel !== null) ?? null;
 }
 
 function withTimeout<T>(p: Promise<T>): Promise<T> {
