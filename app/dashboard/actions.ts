@@ -87,6 +87,20 @@ export async function setLanguage(formData: FormData): Promise<void> {
 
   const language = toLanguage(formData.get("language"));
 
-  await db().from("accounts").update({ language }).eq("id", user.id);
+  const service = db();
+  await service.from("accounts").update({ language }).eq("id", user.id);
+
+  // The cached AI text is in the OLD language. Clearing it marks every finding
+  // as needing an explanation again; the next scan regenerates it in the new
+  // language (see the missingExplanation gate in lib/findings.ts).
+  const { data: sites } = await service.from("sites").select("id").eq("account_id", user.id);
+  const siteIds = ((sites ?? []) as Array<{ id: string }>).map((s) => s.id);
+  if (siteIds.length > 0) {
+    await service
+      .from("findings")
+      .update({ ai_title: null, ai_explanation: null, ai_remediation: null })
+      .in("site_id", siteIds);
+  }
+
   revalidatePath("/dashboard");
 }

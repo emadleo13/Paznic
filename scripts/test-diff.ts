@@ -32,6 +32,9 @@ function existing(
   state: Finding["state"],
   severity: Finding["severity"] = "yellow",
   title = "t",
+  /** Stored findings normally already carry their AI text; pass null to model a
+   *  finding whose cached explanation was cleared (e.g. a language switch). */
+  aiExplanation: string | null = "cached explanation",
 ): Finding {
   const now = new Date().toISOString();
   return {
@@ -45,9 +48,9 @@ function existing(
     title,
     evidence: {},
     remediation: null,
-    ai_title: null,
-    ai_explanation: null,
-    ai_remediation: null,
+    ai_title: aiExplanation ? "cached title" : null,
+    ai_explanation: aiExplanation,
+    ai_remediation: aiExplanation ? "cached remediation" : null,
     first_seen_at: now,
     last_seen_at: now,
     resolved_at: state === "resolved" ? now : null,
@@ -135,6 +138,24 @@ console.log("\nshouldAlert:");
     shouldAlert({ newOrChanged: [raw("a", "yellow")], score: 40, previousScore: null }),
     false,
   );
+}
+
+console.log("\nre-explanation gate (language switch):");
+{
+  // setLanguage clears the cached AI text. The finding itself has not changed,
+  // so a purely state-based gate would never re-run the model and the customer
+  // would keep reading the old language.
+  const cleared = diffFindings([existing("a", "active", "yellow", "t", null)], [raw("a")]);
+  check("unchanged finding with cleared AI text → needs AI", cleared.needsAi.length, 1);
+  check("…and is still just an update, not an insert", cleared.toInsert.length, 0);
+  check("…and its state stays active", cleared.toUpdate[0]?.state, "active");
+
+  // The cost gate must still hold for everything else.
+  const cached = diffFindings([existing("a", "active")], [raw("a")]);
+  check("unchanged finding WITH cached AI text → no AI", cached.needsAi.length, 0);
+
+  const greenCleared = diffFindings([existing("g", "active", "green", "t", null)], [raw("g", "green")]);
+  check("green finding with cleared AI text → still no AI", greenCleared.needsAi.length, 0);
 }
 
 console.log("\ncomputeScore (per-check penalty caps):");

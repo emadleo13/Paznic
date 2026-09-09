@@ -68,7 +68,17 @@ export function diffFindings(existing: Finding[], raw: RawFinding[]): FindingDif
       evidence: r.evidence,
       reopened,
     });
-    if (state !== "active" && r.severity !== "green") diff.needsAi.push(r);
+
+    // A finding needs AI when it is new or changed — and also when it is
+    // unchanged but has no cached explanation. That second case is what makes
+    // a language switch work: setLanguage clears the cached text, and the next
+    // scan regenerates it. Without it the diff engine, which only looks at
+    // state transitions, would never notice the text was missing and the
+    // customer would read English forever.
+    const missingExplanation = !prev.ai_explanation;
+    if (r.severity !== "green" && (state !== "active" || missingExplanation)) {
+      diff.needsAi.push(r);
+    }
   }
 
   for (const f of existing) {
