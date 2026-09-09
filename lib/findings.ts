@@ -130,6 +130,7 @@ export async function applyScanFindings(
     if (u.reopened) {
       patch.resolved_at = null;
       // Stale AI text described the old occurrence; force re-explanation.
+      patch.ai_title = null;
       patch.ai_explanation = null;
       patch.ai_remediation = null;
     }

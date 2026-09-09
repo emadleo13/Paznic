@@ -86,13 +86,14 @@ export function buildAlertHtml(input: AlertInput): string {
     .sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity])
     .map((f) => {
       const ai = input.explanations.get(f.fingerprint);
+      const title = ai?.title ?? f.ai_title ?? f.title;
       const explanation = ai?.explanation ?? f.ai_explanation ?? "";
       const remediation = ai?.remediation ?? f.ai_remediation ?? f.remediation ?? "";
       return `
         <tr>
           <td style="padding:12px;border-bottom:1px solid #eee;vertical-align:top">${SEVERITY_EMOJI[f.severity]}</td>
           <td style="padding:12px;border-bottom:1px solid #eee">
-            <strong>${escapeHtml(f.title)}</strong>
+            <strong>${escapeHtml(title)}</strong>
             ${explanation ? `<p style="margin:6px 0;color:#444">${escapeHtml(explanation)}</p>` : ""}
             ${remediation ? `<p style="margin:6px 0;color:#0a6c3c"><strong>${escapeHtml(strings.howToFix)}:</strong> ${escapeHtml(remediation)}</p>` : ""}
           </td>

@@ -22,6 +22,7 @@ import { DEFAULT_LANGUAGE, languageName, type Language } from "../i18n";
 
 const ExplanationSchema = z.object({
   fingerprint: z.string(),
+  title: z.string().min(1),
   explanation: z.string().min(1),
   remediation: z.string().min(1),
 });
@@ -29,6 +30,12 @@ const ResponseSchema = z.array(ExplanationSchema);
 
 export interface Explanation {
   fingerprint: string;
+  /** The finding's headline, translated. The English `title` on the finding row
+   *  stays as-is: it is what diffFindings compares to decide whether a finding
+   *  changed, so translating it in place would make every finding look
+   *  "changed" the moment a customer switched language — re-running the AI and
+   *  firing a spurious alert. This is display only. */
+  title: string;
   explanation: string;
   remediation: string;
 }
@@ -62,6 +69,8 @@ export async function explainFindings(
     `HSTS) in their original form; translate everything around them.`,
     ``,
     `For each security finding below, write:`,
+    `- "title": the finding's headline, translated. Keep it short and factual — it is a`,
+    `  label, not a sentence. Do not add urgency the original does not have.`,
     `- "explanation": 2-3 sentences in plain language. What is wrong, and what could realistically happen if ignored (no fear-mongering, no jargon — if a technical term is unavoidable, explain it in brackets).`,
     `- "remediation": concrete numbered steps the owner (or their web person) should take. Mention WHO typically does this (e.g. "ask your hosting provider" vs "in your WordPress admin").`,
     ``,
@@ -69,7 +78,7 @@ export async function explainFindings(
     JSON.stringify(items, null, 2),
     ``,
     `Respond with ONLY a JSON array, no markdown fences, no commentary:`,
-    `[{"fingerprint": "...", "explanation": "...", "remediation": "..."}]`,
+    `[{"fingerprint": "...", "title": "...", "explanation": "...", "remediation": "..."}]`,
   ].join("\n");
 
   try {
@@ -106,7 +115,7 @@ export async function persistExplanations(
   for (const e of explanations) {
     const { error } = await client
       .from("findings")
-      .update({ ai_explanation: e.explanation, ai_remediation: e.remediation })
+      .update({ ai_title: e.title, ai_explanation: e.explanation, ai_remediation: e.remediation })
       .eq("site_id", siteId)
       .eq("fingerprint", e.fingerprint);
     if (error) {

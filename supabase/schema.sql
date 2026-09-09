@@ -132,6 +132,7 @@ create table if not exists findings (
   title           text not null,
   evidence        jsonb not null default '{}'::jsonb,
   remediation     text,
+  ai_title        text,                          -- title translated for display
   ai_explanation  text,
   ai_remediation  text,
   first_seen_at   timestamptz not null default now(),

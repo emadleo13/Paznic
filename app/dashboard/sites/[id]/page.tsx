@@ -21,6 +21,7 @@ type Finding = {
   title: string;
   evidence: Record<string, unknown>;
   remediation: string | null;
+  ai_title: string | null;
   ai_explanation: string | null;
   ai_remediation: string | null;
   last_seen_at: string;
@@ -44,7 +45,9 @@ function FindingCard({ f }: { f: Finding }) {
     <div style={{ ...card, opacity: resolved ? 0.55 : 1 }}>
       <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
         <span>{SEVERITY_EMOJI[f.severity]}</span>
-        <strong style={{ fontSize: 15, color: SEVERITY_COLOR[f.severity] }}>{f.title}</strong>
+        <strong style={{ fontSize: 15, color: SEVERITY_COLOR[f.severity] }}>
+          {f.ai_title ?? f.title}
+        </strong>
         <span
           style={{
             marginLeft: "auto",
@@ -96,7 +99,7 @@ export default async function SiteDetailPage({ params }: { params: { id: string 
   const { data: findingsData } = await supabase
     .from("findings")
     .select(
-      "id, check_type, severity, state, title, evidence, remediation, ai_explanation, ai_remediation, last_seen_at",
+      "id, check_type, severity, state, title, evidence, remediation, ai_title, ai_explanation, ai_remediation, last_seen_at",
     )
     .eq("site_id", site.id)
     .order("last_seen_at", { ascending: false });

@@ -59,6 +59,7 @@ function finding(over: Partial<Finding>): Finding {
     title: "sample",
     evidence: {},
     remediation: null,
+    ai_title: null,
     ai_explanation: null,
     ai_remediation: null,
     first_seen_at: now,

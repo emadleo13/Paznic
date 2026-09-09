@@ -58,6 +58,9 @@ export interface Finding {
   title: string;
   evidence: Record<string, unknown>;
   remediation: string | null;
+  /** Finding title translated into the account's language (display only —
+   *  `title` stays English and remains the diff comparator). */
+  ai_title: string | null;
   ai_explanation: string | null;
   ai_remediation: string | null;
   first_seen_at: string;
