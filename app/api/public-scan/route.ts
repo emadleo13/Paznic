@@ -136,13 +136,17 @@ export async function POST(req: Request): Promise<Response> {
   }
   const issueCount = findings.filter((f) => f.severity !== "green").length;
 
-  await db()
+  // Keep the row id: it becomes the shareable result URL, which is how a cold
+  // email or a forum post can point someone at their own score.
+  const { data: row } = await db()
     .from("public_scans")
     .insert({ domain, score, summary: { issues: issueCount, by_check: byCheck }, ip_hash: ipHash })
-    .then(() => {});
+    .select("id")
+    .single();
 
   return Response.json({
     ok: true,
+    id: (row as { id?: string } | null)?.id ?? null,
     domain,
     reachable,
     score,
