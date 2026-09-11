@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "scan:local": "tsx scripts/scan-local.ts",
     "test": "tsx scripts/test-diff.ts",
-    "email:test": "tsx scripts/test-email.ts"
+    "email:test": "tsx scripts/test-email.ts",
+    "outreach": "tsx scripts/outreach.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.39.0",
