@@ -62,6 +62,17 @@ export default function PrivacyPage() {
           visitor&apos;s browser does, and never attempt to gain access to it.
         </p>
 
+        <h2 style={h2}>The free check on our home page</h2>
+        <p style={p}>
+          Anyone can type a domain into the box on our home page and get a score, without an
+          account. We keep the domain that was checked, the score, and a one-way hash of the
+          visitor&apos;s IP address — the hash exists only to stop the page being used in bulk, and
+          the address itself is never stored. That check runs the same passive look any visitor&apos;s
+          browser performs, and it deliberately returns only a score and a count of issues per
+          category — never the issues themselves, so it cannot be used to map out someone
+          else&apos;s website.
+        </p>
+
         <h2 style={h2}>Who else processes your data</h2>
         <p style={p}>
           We use a small number of providers to run the service. Each one only receives what it

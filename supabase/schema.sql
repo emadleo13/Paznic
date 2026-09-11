@@ -160,6 +160,24 @@ create table if not exists reports (
 
 create index if not exists reports_site_idx on reports (site_id, created_at desc);
 
+-- ── public_scans — one-off, no-signup scans from the marketing page ──────────
+-- Deliberately separate from `scans`: these are NOT monitoring. They exist to
+-- rate-limit the public endpoint and to show which domains people are curious
+-- about. Only the score and per-check counts are ever returned to the caller —
+-- never the findings themselves, so this can't be used to profile a target.
+-- The IP is stored hashed (never raw) purely for the rate-limit window.
+create table if not exists public_scans (
+  id          uuid primary key default gen_random_uuid(),
+  domain      text not null,
+  score       integer,
+  summary     jsonb not null default '{}'::jsonb,
+  ip_hash     text,
+  created_at  timestamptz not null default now()
+);
+
+create index if not exists public_scans_ip_idx     on public_scans (ip_hash, created_at desc);
+create index if not exists public_scans_domain_idx on public_scans (domain, created_at desc);
+
 -- ── subscription_events — Stripe webhook audit, idempotency key ──────────────
 create table if not exists subscription_events (
   id               uuid primary key default gen_random_uuid(),
@@ -180,6 +198,7 @@ alter table site_verifications  enable row level security;
 alter table scans               enable row level security;
 alter table findings            enable row level security;
 alter table reports             enable row level security;
+alter table public_scans        enable row level security;  -- no policies → service-role only
 alter table subscription_events enable row level security;  -- no policies → service-role only
 
 drop policy if exists "own account" on accounts;

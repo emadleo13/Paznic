@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { MarketingShell } from "./_components/marketing-shell";
+import { ScanBox } from "./_components/scan-box";
 import { colors, card } from "@/lib/ui";
 import { CHECK_LABEL } from "@/lib/plans";
 
@@ -62,37 +63,16 @@ export default function HomePage() {
             Built for businesses that don&apos;t have an IT department.
           </p>
 
-          <div style={{ display: "flex", gap: 12, justifyContent: "center", flexWrap: "wrap" }}>
-            <Link
-              href="/signup"
-              style={{
-                background: colors.accent,
-                color: "#fff",
-                textDecoration: "none",
-                borderRadius: 10,
-                padding: "13px 24px",
-                fontSize: 16,
-                fontWeight: 600,
-              }}
-            >
-              Scan my website free
-            </Link>
-            <Link
-              href="/pricing"
-              style={{
-                border: `1px solid ${colors.border}`,
-                color: colors.muted,
-                textDecoration: "none",
-                borderRadius: 10,
-                padding: "13px 24px",
-                fontSize: 16,
-              }}
-            >
-              See pricing
-            </Link>
-          </div>
-          <p style={{ fontSize: 13, color: colors.faint, marginTop: 14 }}>
-            Free plan, no card required · Your first report arrives in under a minute
+          {/* The scan box is the whole pitch: a stranger can see their own score
+              before they have given us anything. */}
+          <ScanBox />
+
+          <p style={{ fontSize: 13, color: colors.faint, marginTop: 18 }}>
+            Or{" "}
+            <Link href="/pricing" style={{ color: colors.accent, textDecoration: "none" }}>
+              see pricing
+            </Link>{" "}
+            · Free plan, no card required
           </p>
         </section>
 
