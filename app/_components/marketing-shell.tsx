@@ -92,6 +92,16 @@ export function MarketingShell({ children }: { children: ReactNode }) {
           <a href="mailto:contact@paznic.eu" style={{ color: colors.faint, textDecoration: "none" }}>
             contact@paznic.eu
           </a>
+          {/* The link out to the person behind Paznic. Outreach mail is sent
+              from that domain, so this pairing has to be findable from here. */}
+          <a
+            href="https://emadai.dev/ro"
+            target="_blank"
+            rel="noreferrer"
+            style={{ color: colors.faint, textDecoration: "none" }}
+          >
+            Built by emadai.dev
+          </a>
         </nav>
       </footer>
     </>

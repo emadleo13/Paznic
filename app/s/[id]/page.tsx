@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { MarketingShell } from "../../_components/marketing-shell";
 import { ScanResultCard, type ScanResult } from "../../_components/scan-result";
+import { BuiltBy } from "../../_components/built-by";
 import { db } from "@/lib/supabase";
 import { colors, page } from "@/lib/ui";
 
@@ -77,6 +78,10 @@ export default async function SharedScanPage({ params }: { params: { id: string 
             and prove the domain is yours.
           </p>
         </section>
+
+        <div style={{ marginTop: 28 }}>
+          <BuiltBy compact />
+        </div>
 
         <p style={{ marginTop: 24, fontSize: 13, color: colors.faint }}>
           Is this your website and you&apos;d rather this link didn&apos;t exist? Email{" "}

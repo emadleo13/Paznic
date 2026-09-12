@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { MarketingShell } from "./_components/marketing-shell";
 import { ScanBox } from "./_components/scan-box";
+import { BuiltBy } from "./_components/built-by";
 import { colors, card } from "@/lib/ui";
 import { CHECK_LABEL } from "@/lib/plans";
 
@@ -161,6 +162,11 @@ export default function HomePage() {
             line we don&apos;t cross.
           </p>
         </section>
+
+        {/* ── Who is behind this ───────────────────────────────────────── */}
+        <div style={{ marginTop: 24, maxWidth: 760, marginLeft: "auto", marginRight: "auto" }}>
+          <BuiltBy />
+        </div>
 
         {/* ── Closing CTA ──────────────────────────────────────────────── */}
         <section style={{ textAlign: "center", marginTop: 56 }}>

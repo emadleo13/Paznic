@@ -21,9 +21,34 @@ annoying someone:
    they learn anything else, and customer alerts will start landing in spam.
    You will not get a notification when that happens.
 
-**So:** buy a second, cheap domain for outreach (e.g. a `.com` variant), send
-from a normal mailbox or a tool built for outreach, start at 10–20 messages a
-day and grow slowly. `paznic.eu` sends only to people who signed up.
+**So:** outreach goes out from **`emadai.dev`** — the consultancy domain — from
+a real mailbox, typed by hand, 10–20 messages a day, growing slowly. `paznic.eu`
+and Resend mail only people who signed up.
+
+A brand-new throwaway domain was the other option and is the worse one: no
+sending history is the classic spam signature, and there is nothing behind it a
+suspicious recipient can check. `emadai.dev` has years of history, a real person,
+a portfolio and testimonials, in the same market as the people being written to.
+
+The cost of that choice: if the domain's reputation is damaged, consulting mail
+suffers with it. That is the reason for the volume ceiling, and the reason the
+mail is written rather than generated.
+
+### Closing the loop between the two domains
+
+A stranger who receives an unsolicited email about their site's security asks
+one question before any other: *is this a real person, or is this the attack?*
+They answer it by looking up the sender's domain. So the two sites have to point
+at each other, visibly, from both directions:
+
+- **emadai.dev** — the "What I build" section on the home page, plus a Products
+  link in the footer (`components/sections/Products.tsx` in that repo).
+- **paznic.eu** — the "Who is behind Paznic" block with a name, a face and a
+  link back (`app/_components/built-by.tsx`), on the home page, in the footer,
+  and — most importantly — on `/s/<id>`, which is where the email lands.
+
+If either side is removed, the message reads as spam. Check both before a
+campaign.
 
 ### Legal basis (EU / Romania)
 
@@ -114,6 +139,7 @@ scriu, răspundeți cu „stop" și nu veți mai primi nimic de la mine.
 
 Cu respect,
 Emad
+Consultant AI & dezvoltator software — emadai.dev/ro
 Paznic — paznic.eu — contact@paznic.eu
 {adresa poștală}
 ```
@@ -131,6 +157,10 @@ Why it is shaped this way:
   what these businesses actually worry about — which is the point of this whole
   phase.
 - **Opt-out and source disclosure** are legally required and cost two lines.
+- **The signature names both domains.** The message arrives from `emadai.dev`
+  and points at `paznic.eu`; if the recipient has to work out the relationship
+  themselves, they will guess "spam". Naming both, with the consultancy first,
+  makes the sender a person with a product rather than a product with no owner.
 
 ---
 
