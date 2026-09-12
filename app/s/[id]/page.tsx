@@ -5,27 +5,44 @@ import { ScanResultCard, type ScanResult } from "../../_components/scan-result";
 import { BuiltBy } from "../../_components/built-by";
 import { db } from "@/lib/supabase";
 import { colors, page } from "@/lib/ui";
+import { toLanguage, tPublic, type Language } from "@/lib/i18n";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+type Search = { lang?: string };
+
 // A result page is about someone else's domain. Keeping it out of search
 // results means a shareable link stays a link you chose to send, not a
 // permanent public record of a stranger's weaknesses.
-export const metadata = {
-  title: "Website check — Paznic",
-  robots: { index: false, follow: false },
-};
+export function generateMetadata({ searchParams }: { searchParams: Search }) {
+  return {
+    title: tPublic(toLanguage(searchParams.lang)).metaTitle,
+    robots: { index: false, follow: false },
+  };
+}
 
-function fmt(iso: string): string {
-  return new Date(iso).toLocaleDateString("en-GB", {
+function fmt(iso: string, language: Language): string {
+  return new Date(iso).toLocaleDateString(tPublic(language).locale, {
     day: "numeric",
     month: "long",
     year: "numeric",
   });
 }
 
-export default async function SharedScanPage({ params }: { params: { id: string } }) {
+export default async function SharedScanPage({
+  params,
+  searchParams,
+}: {
+  params: { id: string };
+  searchParams: Search;
+}) {
+  // ?lang=ro is what the outreach links carry: the email is Romanian, so the
+  // page it opens has to be. Anything else (including no param — the home-page
+  // scan box, which is English) falls back to English.
+  const language = toLanguage(searchParams.lang);
+  const s = tPublic(language);
+
   const { data } = await db()
     .from("public_scans")
     .select("domain, score, summary, created_at")
@@ -51,44 +68,37 @@ export default async function SharedScanPage({ params }: { params: { id: string 
   return (
     <MarketingShell>
       <main style={{ ...page, maxWidth: 620 }}>
-        <h1 style={{ fontSize: 26, margin: "0 0 6px" }}>Website check for {row.domain}</h1>
+        <h1 style={{ fontSize: 26, margin: "0 0 6px" }}>{s.heading(row.domain)}</h1>
         <p style={{ color: colors.faint, fontSize: 14, marginTop: 0 }}>
-          Checked on {fmt(row.created_at)} · a passive look from the outside
+          {s.checkedOn(fmt(row.created_at, language))}
         </p>
 
         <div style={{ marginTop: 20 }}>
-          <ScanResultCard result={result} />
+          <ScanResultCard result={result} language={language} />
         </div>
 
         <section style={{ marginTop: 28, fontSize: 14, color: colors.muted, lineHeight: 1.65 }}>
-          <h2 style={{ fontSize: 16, color: colors.text, margin: "0 0 8px" }}>
-            How was this checked?
-          </h2>
-          <p style={{ margin: "0 0 10px" }}>
-            Exactly the way any visitor&apos;s browser sees the site: we loaded the home page, read
-            the certificate, and looked up public DNS records. Nothing was probed, nothing was
-            logged into, and nothing on the site was changed.
-          </p>
+          <h2 style={{ fontSize: 16, color: colors.text, margin: "0 0 8px" }}>{s.howHeading}</h2>
+          <p style={{ margin: "0 0 10px" }}>{s.howBody}</p>
           <p style={{ margin: 0 }}>
-            This page deliberately shows only a score and a count per category. To see what the
-            issues actually are — in plain language, with the steps to fix them —{" "}
+            {s.howPrivacy}{" "}
             <Link href="/signup" style={{ color: colors.accent }}>
-              create a free account
-            </Link>{" "}
-            and prove the domain is yours.
+              {s.createAccount}
+            </Link>
+            .
           </p>
         </section>
 
         <div style={{ marginTop: 28 }}>
-          <BuiltBy compact />
+          <BuiltBy compact language={language} />
         </div>
 
         <p style={{ marginTop: 24, fontSize: 13, color: colors.faint }}>
-          Is this your website and you&apos;d rather this link didn&apos;t exist? Email{" "}
+          {s.takedown}{" "}
           <a href="mailto:contact@paznic.eu" style={{ color: colors.accent }}>
             contact@paznic.eu
           </a>{" "}
-          and we&apos;ll delete it.
+          {s.takedownLink}
         </p>
       </main>
     </MarketingShell>

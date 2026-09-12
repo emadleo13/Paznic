@@ -91,14 +91,26 @@ Who to prefer:
 Put one domain per line in a text file, then:
 
 ```bash
-npm run outreach -- domains.txt          # readable, worst score first
-npm run outreach -- domains.txt --csv    # for a mail merge
+npm run outreach -- domains.txt --lang ro          # readable, worst score first
+npm run outreach -- domains.txt --lang ro --csv    # for a mail merge
 ```
 
 It scans each site passively, stores the result, and gives you a shareable
-`paznic.eu/s/<id>` link plus the single most alarming true finding to use as
-the subject line. It sorts worst-first: those are the people for whom the
-message is most obviously true, and the most likely to reply.
+`paznic.eu/s/<id>?lang=ro` link plus the single most alarming true finding to
+use as the subject line. It sorts worst-first: those are the people for whom
+the message is most obviously true, and the most likely to reply.
+
+**Always pass `--lang ro` for Romanian outreach.** It does two things: the
+subject fragment comes back in Romanian, and the share link carries `?lang=ro`
+so the page opens in Romanian. A Romanian email that opens an English page
+loses the reader at the exact moment they are deciding whether to trust it.
+
+Only `/s/<id>` is translated — the rest of paznic.eu is English. That is
+deliberate: it is the only page a stranger is sent to directly, so it is the
+only one that has to be. The subject fragments live in `RO_HEADLINE` in
+`scripts/outreach.ts`, keyed on finding fingerprints; an unmapped fingerprint
+falls back to the English title, which will look obviously wrong in a Romanian
+subject line. That is the intended signal — add the missing phrase.
 
 **Scan before you write.** An email that says "your certificate expires in six
 days" converts; one that says "click to find out" does not.

@@ -1,4 +1,5 @@
 import { colors, card } from "@/lib/ui";
+import { tPublic, type Language } from "@/lib/i18n";
 
 /**
  * "Who is behind this" — a named human, a face, and a verifiable link out.
@@ -13,7 +14,15 @@ import { colors, card } from "@/lib/ui";
 
 const SITE = "https://emadai.dev/ro";
 
-export function BuiltBy({ compact = false }: { compact?: boolean }) {
+export function BuiltBy({
+  compact = false,
+  language = "en",
+}: {
+  compact?: boolean;
+  language?: Language;
+}) {
+  const s = tPublic(language);
+
   return (
     <section
       style={{
@@ -42,15 +51,9 @@ export function BuiltBy({ compact = false }: { compact?: boolean }) {
       />
 
       <div style={{ flex: "1 1 260px", minWidth: 0 }}>
-        <h2 style={{ fontSize: compact ? 15 : 17, margin: "0 0 8px" }}>Who is behind Paznic</h2>
+        <h2 style={{ fontSize: compact ? 15 : 17, margin: "0 0 8px" }}>{s.builtByHeading}</h2>
         <p style={{ color: colors.muted, fontSize: 14, lineHeight: 1.65, margin: "0 0 10px" }}>
-          Paznic is built and run by <strong style={{ color: colors.text }}>Emad</strong>, an AI
-          consultant and software developer based in Baia Mare, Romania. It is not a faceless
-          company — when you write to{" "}
-          <a href="mailto:contact@paznic.eu" style={{ color: colors.accent }}>
-            contact@paznic.eu
-          </a>
-          , I am the person who answers.
+          {s.builtByBody}
         </p>
         <p style={{ fontSize: 14, margin: 0 }}>
           <a
@@ -61,7 +64,7 @@ export function BuiltBy({ compact = false }: { compact?: boolean }) {
           >
             emadai.dev
           </a>{" "}
-          <span style={{ color: colors.faint }}>— my work, my clients, and how to reach me.</span>
+          <span style={{ color: colors.faint }}>{s.builtByLink}</span>
         </p>
       </div>
     </section>
