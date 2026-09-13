@@ -7,7 +7,11 @@
  * body size, hard timeout. Never throws — failures come back as a result.
  */
 
+import http from "node:http";
+import https from "node:https";
 import net from "node:net";
+import tls from "node:tls";
+import { completeChain, INCOMPLETE_CHAIN_ERRORS } from "./aia";
 
 // Node's Happy-Eyeballs default gives each address family only 250ms to
 // connect; on hosts with unroutable IPv6 (WSL2, some containers) that turns
@@ -32,6 +36,7 @@ export interface HttpProbe {
 
 const TIMEOUT_MS = 15_000;
 const MAX_BODY_BYTES = 256 * 1024; // plenty for <head> parsing, caps memory
+const MAX_REDIRECTS = 5;
 
 const UA =
   "Mozilla/5.0 (compatible; PaznicBot/0.1; +https://paznic.app/bot) website-health-check";
@@ -65,6 +70,11 @@ export async function rawHttp(url: string): Promise<HttpProbe> {
       error: null,
     };
   } catch (err) {
+    const error = errorString(err);
+    if (INCOMPLETE_CHAIN_ERRORS.has(error)) {
+      const repaired = await probeCompletingChain(url, started);
+      if (repaired) return repaired;
+    }
     return {
       ok: false,
       url,
@@ -72,11 +82,100 @@ export async function rawHttp(url: string): Promise<HttpProbe> {
       headers: {},
       body: "",
       latencyMs: Date.now() - started,
-      error: errorString(err),
+      error,
     };
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Fallback for servers that send an incomplete certificate chain. Browsers
+ * repair such a chain from the certificate's AIA URL and show the page, so the
+ * probe must too — otherwise uptime and headers report a site as broken that
+ * every visitor sees fine. node:https rather than fetch, because fetch can't be
+ * given extra intermediates; the connection is still fully verified.
+ */
+async function probeCompletingChain(url: string, started: number): Promise<HttpProbe | null> {
+  let current = url;
+  for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
+    const target = new URL(current);
+    let ca: string[] | undefined;
+    if (target.protocol === "https:") {
+      const extra = await completeChain(target.hostname, Number(target.port) || 443);
+      if (extra === null) return null;
+      if (extra.length > 0) ca = [...tls.rootCertificates, ...extra];
+    }
+
+    const res = await requestOnce(target, ca, TIMEOUT_MS - (Date.now() - started));
+    if (!res) return null;
+
+    if (res.status >= 300 && res.status < 400 && res.headers.location) {
+      try {
+        current = new URL(res.headers.location, target).toString();
+      } catch {
+        return null;
+      }
+      continue;
+    }
+    return {
+      ok: true,
+      url: current,
+      status: res.status,
+      headers: res.headers,
+      body: res.body,
+      latencyMs: Date.now() - started,
+      error: null,
+    };
+  }
+  return null;
+}
+
+function requestOnce(
+  target: URL,
+  ca: string[] | undefined,
+  timeoutMs: number,
+): Promise<{ status: number; headers: Record<string, string>; body: string } | null> {
+  if (timeoutMs <= 0) return Promise.resolve(null);
+  const client = target.protocol === "https:" ? https : http;
+
+  return new Promise((resolve) => {
+    const req = client.get(
+      target,
+      {
+        timeout: timeoutMs,
+        headers: { "user-agent": UA, accept: "text/html,*/*", "accept-encoding": "identity" },
+        ...(ca ? { ca } : {}),
+      },
+      (res) => {
+        const headers: Record<string, string> = {};
+        for (const [k, v] of Object.entries(res.headers)) {
+          if (v !== undefined) headers[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : v;
+        }
+        const chunks: Buffer[] = [];
+        let size = 0;
+        const finish = () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            headers,
+            body: Buffer.concat(chunks).subarray(0, MAX_BODY_BYTES).toString("utf8"),
+          });
+        res.on("data", (chunk: Buffer) => {
+          chunks.push(chunk);
+          size += chunk.length;
+          if (size >= MAX_BODY_BYTES) res.destroy();
+        });
+        res.on("end", finish);
+        res.on("close", finish);
+        res.on("error", finish);
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(null);
+    });
+    req.on("error", () => resolve(null));
+  });
 }
 
 async function readCapped(res: Response, maxBytes: number): Promise<string> {

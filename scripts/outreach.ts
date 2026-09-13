@@ -24,6 +24,7 @@ import { computeScore } from "../lib/scoring";
 import { scoreLabel } from "../lib/scoring";
 import type { SecurityCheckType, Site } from "../lib/types";
 import { toLanguage, type Language } from "../lib/i18n";
+import { headline } from "../lib/outreach-headline";
 
 const PUBLIC_CHECKS: SecurityCheckType[] = ["uptime", "ssl", "headers", "dns_email"];
 const CONCURRENCY = 4;
@@ -61,67 +62,6 @@ async function store(domain: string, score: number, summary: unknown): Promise<s
   if (!res.ok) return null;
   const rows = (await res.json()) as Array<{ id: string }>;
   return rows[0]?.id ?? null;
-}
-
-/**
- * Romanian subject fragments, keyed on the FINGERPRINT rather than the English
- * title. Titles are the diff comparator and stay English by design; fingerprints
- * are stable identifiers, which makes them the right thing to translate against.
- * An unmapped fingerprint falls back to the English title — visibly wrong in a
- * Romanian subject line, which is the point: you will notice and add it.
- */
-const RO_HEADLINE: Record<string, string> = {
-  "uptime:down": "site-ul nu poate fi accesat",
-  "uptime:tls_error": "vizitatorii nu pot încărca site-ul — problemă la certificat",
-  "uptime:server_error": "site-ul returnează o eroare de server",
-  "uptime:client_error": "pagina principală returnează o eroare",
-  "uptime:slow": "site-ul răspunde foarte greu",
-  "ssl:expired": "certificatul SSL a EXPIRAT",
-  "ssl:expiring_soon": "certificatul SSL expiră în mai puțin de 3 săptămâni",
-  "ssl:hostname_mismatch": "certificatul SSL nu acoperă acest domeniu",
-  "ssl:untrusted": "certificatul SSL nu este de încredere",
-  "ssl:unreachable": "conexiunea HTTPS nu a putut fi stabilită",
-  "dns_email:spf_missing": "fără SPF — oricine poate trimite emailuri în numele domeniului",
-  "dns_email:spf_permissive": "SPF permite oricărui server să trimită în numele domeniului",
-  "dns_email:dmarc_missing": "fără DMARC — emailurile false nu sunt raportate sau blocate",
-  "dns_email:dmarc_none": 'DMARC este pe "p=none" — emailurile false ajung totuși la destinatar',
-  "dns_email:dkim_not_found": "fără DKIM la selectorii uzuali",
-};
-
-function headerCountHeadline(count: number, language: Language): string {
-  if (language !== "ro") return `${count} security headers missing`;
-  return `${count} setări de securitate lipsesc`;
-}
-
-function phrase(
-  finding: { fingerprint: string; title: string },
-  language: Language,
-): string {
-  if (language !== "ro") return finding.title;
-  const key = finding.fingerprint.startsWith("header:")
-    ? finding.fingerprint.replace(/^header:[^:]+:/, "header:")
-    : finding.fingerprint;
-  return RO_HEADLINE[key] ?? finding.title;
-}
-
-/** The single most alarming true fact about the site — the email's subject. */
-function headline(
-  findings: Awaited<ReturnType<typeof runChecks>>,
-  language: Language,
-): string {
-  const red = findings.find((f) => f.severity === "red");
-  if (red) return phrase(red, language);
-  const headerIssues = findings.filter(
-    (f) => f.check_type === "headers" && f.severity !== "green",
-  ).length;
-  if (headerIssues >= 3) return headerCountHeadline(headerIssues, language);
-  const email = findings.find((f) => f.check_type === "dns_email" && f.severity !== "green");
-  if (email) return phrase(email, language);
-  const any = findings.find((f) => f.severity !== "green");
-  if (any) return phrase(any, language);
-  return language === "ro"
-    ? "nicio problemă la verificările rapide"
-    : "No issues found in the quick checks";
 }
 
 async function scanOne(domain: string, language: Language): Promise<Row | null> {

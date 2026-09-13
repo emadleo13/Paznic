@@ -9,6 +9,7 @@
 
 import tls from "node:tls";
 import type { RawFinding, Site } from "../../types";
+import { completeChain, INCOMPLETE_CHAIN_ERRORS } from "../aia";
 
 export interface CertInfo {
   ok: boolean;
@@ -22,6 +23,9 @@ export interface CertInfo {
   daysToExpiry: number | null;
   /** Hostname covered by CN/SAN? */
   hostnameMatch: boolean;
+  /** The server sent an incomplete chain that was finished from the certificate's
+   *  AIA URL, as browsers do — trusted, but not by every client. */
+  chainCompleted: boolean;
   error: string | null;
 }
 
@@ -53,6 +57,7 @@ export const fetchCertificate: CertFetcher = (host, port = 443) =>
         validTo: null,
         daysToExpiry: null,
         hostnameMatch: false,
+        chainCompleted: false,
         error,
       });
 
@@ -86,7 +91,7 @@ export const fetchCertificate: CertFetcher = (host, port = 443) =>
           hostnameMatch = false;
         }
 
-        done({
+        const info: CertInfo = {
           ok: true,
           authorized: socket.authorized,
           authorizationError: socket.authorizationError
@@ -98,8 +103,24 @@ export const fetchCertificate: CertFetcher = (host, port = 443) =>
           validTo: cert.valid_to ?? null,
           daysToExpiry,
           hostnameMatch,
+          chainCompleted: false,
           error: null,
-        });
+        };
+
+        const chainError = info.authorizationError;
+        if (info.authorized || !chainError || !INCOMPLETE_CHAIN_ERRORS.has(chainError)) {
+          return done(info);
+        }
+
+        // The server left out an intermediate. Browsers fetch it from the
+        // certificate's AIA URL and load the site normally, so do the same
+        // before calling the certificate untrusted. completeChain has its own
+        // time limits; this handshake's timer no longer applies.
+        clearTimeout(timer);
+        socket.destroy();
+        completeChain(host, port).then((extra) =>
+          done(extra ? { ...info, authorized: true, authorizationError: null, chainCompleted: true } : info),
+        );
       },
     );
 
@@ -173,6 +194,18 @@ export async function runSsl(
       evidence: { ...evidence, hostname_match: false },
       remediation:
         "The installed certificate was issued for a different domain. Reissue it for this domain (including/excluding www as needed).",
+    });
+  }
+
+  if (cert.chainCompleted) {
+    findings.push({
+      check_type: "ssl",
+      fingerprint: "ssl:incomplete_chain",
+      severity: "yellow",
+      title: "Server sends an incomplete certificate chain",
+      evidence: { ...evidence, completed_via: "aia" },
+      remediation:
+        "Browsers download the missing intermediate certificate themselves, so visitors see the site normally — but many apps, integrations and command-line tools don't, and fail to connect. Configure the server to send the full chain (for Let's Encrypt: fullchain.pem, which since May 2026 also carries the cross-signed Root YR).",
     });
   }
 

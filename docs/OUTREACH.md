@@ -108,9 +108,10 @@ loses the reader at the exact moment they are deciding whether to trust it.
 Only `/s/<id>` is translated — the rest of paznic.eu is English. That is
 deliberate: it is the only page a stranger is sent to directly, so it is the
 only one that has to be. The subject fragments live in `RO_HEADLINE` in
-`scripts/outreach.ts`, keyed on finding fingerprints; an unmapped fingerprint
-falls back to the English title, which will look obviously wrong in a Romanian
-subject line. That is the intended signal — add the missing phrase.
+`lib/outreach-headline.ts`, keyed on finding fingerprints (header findings are
+phrased from the header name). `scripts/test-outreach.ts` fails if any finding
+the public checks can raise has no Romanian phrase — when you add a check or a
+fingerprint, add its phrase there too.
 
 **Scan before you write.** An email that says "your certificate expires in six
 days" converts; one that says "click to find out" does not.

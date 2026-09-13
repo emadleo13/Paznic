@@ -28,6 +28,8 @@ yarn-error.log*
 # os / editor
 .DS_Store
 *.pem
+# …except the public Let's Encrypt certificates the AIA tests use (no keys)
+!scripts/fixtures/letsencrypt-gen-y/*.pem
 .idea
 .vscode/*
 !.vscode/extensions.json
