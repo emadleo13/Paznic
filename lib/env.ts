@@ -61,6 +61,8 @@ export const env = {
   email: {
     resendApiKey: optional("RESEND_API_KEY"),
     from: optional("EMAIL_FROM"),
+    /** Signing secret (whsec_…) of the Resend delivery webhook. */
+    webhookSecret: optional("RESEND_WEBHOOK_SECRET"),
     get enabled() {
       return Boolean(this.resendApiKey && this.from);
     },

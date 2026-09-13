@@ -1,15 +1,34 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { currentUser } from "@/lib/supabase-server";
+import { currentUser, supabaseServer } from "@/lib/supabase-server";
 import { signOut } from "@/app/auth/actions";
 import { colors } from "@/lib/ui";
+import { LEGAL } from "@/lib/legal";
 
 export const dynamic = "force-dynamic";
+
+const UNDELIVERABLE_REASON: Record<string, string> = {
+  bounced: "your mail server rejected our last message, so the address may be mistyped or no longer exist",
+  suppressed: "our email provider stopped sending to this address after an earlier delivery failure",
+  complained: "one of our emails was marked as spam, so we can no longer email you",
+};
 
 export default async function DashboardLayout({ children }: { children: ReactNode }) {
   const user = await currentUser();
   if (!user) redirect("/login");
+
+  // Flag set by the Resend webhook. If the columns don't exist yet (migration
+  // not run), the select errors and the banner simply stays hidden.
+  const { data: account } = await supabaseServer()
+    .from("accounts")
+    .select("email, email_undeliverable_at, email_undeliverable_reason")
+    .maybeSingle();
+  const unreachable = account as {
+    email: string;
+    email_undeliverable_at: string | null;
+    email_undeliverable_reason: string | null;
+  } | null;
 
   return (
     <div>
@@ -60,6 +79,33 @@ export default async function DashboardLayout({ children }: { children: ReactNod
           </form>
         </div>
       </header>
+      {unreachable?.email_undeliverable_at ? (
+        <div
+          role="alert"
+          style={{
+            borderBottom: `1px solid ${colors.red}`,
+            background: "rgba(255,107,107,0.08)",
+            padding: "14px 24px",
+          }}
+        >
+          <div style={{ maxWidth: 880, margin: "0 auto", fontSize: 14, lineHeight: 1.55 }}>
+            <strong style={{ color: colors.red }}>⚠️ Security alerts are not reaching you.</strong>{" "}
+            <span style={{ color: colors.text }}>
+              We can&apos;t deliver email to <strong>{unreachable.email}</strong>:{" "}
+              {UNDELIVERABLE_REASON[unreachable.email_undeliverable_reason ?? ""] ??
+                "our last message could not be delivered"}
+              . Until this is fixed, Paznic can find a problem on your site and you won&apos;t hear about it.
+            </span>{" "}
+            <span style={{ color: colors.muted }}>
+              Write to{" "}
+              <a href={`mailto:${LEGAL.contactEmail}`} style={{ color: colors.accent }}>
+                {LEGAL.contactEmail}
+              </a>{" "}
+              from an address that works and we&apos;ll sort it out.
+            </span>
+          </div>
+        </div>
+      ) : null}
       {children}
     </div>
   );

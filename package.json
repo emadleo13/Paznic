@@ -9,7 +9,7 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "scan:local": "tsx scripts/scan-local.ts",
-    "test": "tsx scripts/test-diff.ts",
+    "test": "tsx scripts/test-diff.ts && tsx scripts/test-email-events.ts",
     "email:test": "tsx scripts/test-email.ts",
     "outreach": "tsx scripts/outreach.ts"
   },

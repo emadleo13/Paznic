@@ -54,6 +54,12 @@ create table if not exists accounts (
   updated_at              timestamptz not null default now()
 );
 
+-- Set by the Resend webhook (app/api/webhooks/resend) when our email can no
+-- longer reach this address. Sends to a suppressed address still return 200,
+-- so without this record alerts stop silently and nobody finds out.
+alter table accounts add column if not exists email_undeliverable_at     timestamptz;
+alter table accounts add column if not exists email_undeliverable_reason text;  -- bounced | suppressed | complained
+
 -- Auto-create the account row when a user signs up.
 create or replace function handle_new_user()
 returns trigger
