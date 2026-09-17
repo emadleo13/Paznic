@@ -37,6 +37,20 @@ export interface HttpProbe {
 const TIMEOUT_MS = 15_000;
 const MAX_BODY_BYTES = 256 * 1024; // plenty for <head> parsing, caps memory
 const MAX_REDIRECTS = 5;
+const CONNECT_PROBE_MS = 3_000;
+
+/**
+ * The request ran out of time, but the server still accepts TCP connections —
+ * so the site is slow, not down. A plain timeout proves only that WE gave up:
+ * some small-business hosting answers in 12-20s, which a browser sits through
+ * and this probe does not. Calling that "unreachable" is the same false alarm
+ * as reporting an AIA-repairable chain as broken, so it gets its own code and
+ * uptime words it honestly.
+ */
+export const ERR_SLOW_NO_RESPONSE = "SLOW_NO_RESPONSE";
+
+/** What errorString() reports when our own deadline fired. */
+const TIMEOUT_ERROR = `timeout after ${TIMEOUT_MS}ms`;
 
 const UA =
   "Mozilla/5.0 (compatible; PaznicBot/0.1; +https://paznic.app/bot) website-health-check";
@@ -70,7 +84,10 @@ export async function rawHttp(url: string): Promise<HttpProbe> {
       error: null,
     };
   } catch (err) {
-    const error = errorString(err);
+    let error = errorString(err);
+    if (error === TIMEOUT_ERROR && (await acceptsConnections(url))) {
+      error = ERR_SLOW_NO_RESPONSE;
+    }
     if (INCOMPLETE_CHAIN_ERRORS.has(error)) {
       const repaired = await probeCompletingChain(url, started);
       if (repaired) return repaired;
@@ -197,9 +214,41 @@ async function readCapped(res: Response, maxBytes: number): Promise<string> {
   return out;
 }
 
+/**
+ * Can we still open a socket to the origin? Used only after a timeout, to tell
+ * "this server is slow" from "nothing is listening". Deliberately cheap: one
+ * TCP connect with a short deadline, no TLS handshake and no request, so it
+ * adds a bounded few seconds to a scan that already failed and never to a
+ * healthy one. Any failure answers "no" — this must never throw.
+ */
+async function acceptsConnections(url: string): Promise<boolean> {
+  let target: URL;
+  try {
+    target = new URL(url);
+  } catch {
+    return false;
+  }
+  const port = Number(target.port) || (target.protocol === "https:" ? 443 : 80);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (answer: boolean) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(answer);
+    };
+    const socket = net.connect({ host: target.hostname, port });
+    socket.setTimeout(CONNECT_PROBE_MS);
+    socket.once("connect", () => done(true));
+    socket.once("timeout", () => done(false));
+    socket.once("error", () => done(false));
+  });
+}
+
 function errorString(err: unknown): string {
   if (err instanceof Error) {
-    if (err.name === "AbortError") return `timeout after ${TIMEOUT_MS}ms`;
+    if (err.name === "AbortError") return TIMEOUT_ERROR;
     // undici wraps the useful bit in `cause` (e.g. ENOTFOUND, ECONNREFUSED)
     const cause = (err as { cause?: { code?: string; message?: string } }).cause;
     if (cause?.code) return cause.code;

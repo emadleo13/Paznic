@@ -6,7 +6,7 @@
  */
 
 import type { RawFinding, Site } from "../../types";
-import type { HttpProbe } from "../http";
+import { ERR_SLOW_NO_RESPONSE, type HttpProbe } from "../http";
 
 const SLOW_MS = 8_000;
 
@@ -36,6 +36,30 @@ export function runUptime(site: Site, probe: HttpProbe): RawFinding[] {
         },
       ];
     }
+    // The probe timed out but the server still accepts connections, so the
+    // site is alive and slow — a browser would very likely have sat through it.
+    // Reported as the same "very slow" problem the SLOW_MS branch reports,
+    // because that is what it is; claiming "unreachable" here would be a
+    // guess dressed up as a fact, and the kind that destroys trust fastest.
+    if (probe.error === ERR_SLOW_NO_RESPONSE) {
+      return [
+        {
+          check_type: "uptime",
+          fingerprint: "uptime:slow",
+          severity: "yellow",
+          title: "Site is responding very slowly",
+          evidence: {
+            url: site.url,
+            status: null,
+            latency_ms: probe.latencyMs,
+            note: "no response within the scan timeout; the server still accepted a connection",
+          },
+          remediation:
+            "Slow responses hurt visitors and search ranking. Check server load, hosting plan capacity, and caching.",
+        },
+      ];
+    }
+
     return [
       {
         check_type: "uptime",
