@@ -116,6 +116,39 @@ fingerprint, add its phrase there too.
 **Scan before you write.** An email that says "your certificate expires in six
 days" converts; one that says "click to find out" does not.
 
+### Pick the address the owner actually reads
+
+The first batch bounced on `contact@casteltransilvania.ro`: a permanent 550
+5.1.1 from Google, on a domain whose MX records are Google's. The mailbox had
+simply never been created. The site publishes that address anyway — next to
+`casteltransilvania@gmail.com`, which is the one they read.
+
+That is the common shape for a business this size. The domain address exists on
+the contact page because a web designer put it there; the free-provider address
+is where the mail actually goes. So:
+
+- **When a site publishes both a domain address and a Gmail/Yahoo one, write to
+  the free-provider address.** It looks less professional and it is the one that
+  works.
+- **An MX record proves nothing.** The domain above had valid Google MX and
+  still had no such user. MX tells you the domain can receive mail somewhere,
+  not that the mailbox in front of the `@` exists.
+- **Re-read the contact page on send day**, the same way the scan is re-run.
+  Addresses go stale exactly like findings do.
+
+Verifying mailboxes by opening an SMTP session and stopping at `RCPT TO` is the
+technique that would actually answer this, and it is the wrong tool here: many
+hosts accept everything or refuse the probe outright, so the answer is often
+wrong, and probing from the sending domain is the kind of behaviour that costs
+reputation — the one asset this whole plan is built on protecting. Read the
+contact page instead.
+
+**Bounces are not free.** A hard bounce is the single worst signal a young
+sending domain can produce, and `emadai.dev` is in warm-up. One bounce in six is
+far above the ~2% that mailbox providers treat as normal. Losing a prospect to a
+dead address costs one prospect; teaching Gmail that this domain mails
+non-existent people costs every message after it.
+
 ---
 
 ## 3. Cold email template (Romanian)
