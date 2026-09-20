@@ -1,9 +1,37 @@
 import type { ReactNode } from "react";
+import type { Metadata } from "next";
 
-export const metadata = {
-  title: "Paznic — Website Health & Security",
-  description:
-    "Paznic watches your website around the clock, finds security issues before attackers do, and explains them in plain language.",
+const TITLE = "Paznic — Website Health & Security";
+const DESCRIPTION =
+  "Paznic watches your website around the clock, finds security issues before attackers do, and explains them in plain language.";
+const SITE_URL = process.env.APP_URL ?? "https://paznic.eu";
+
+// Open Graph / Twitter tags decide what a link to this site looks like when it
+// is pasted into Facebook, WhatsApp, Telegram or Slack. Without them the card
+// is blank, and a blank card next to a stranger's security claim reads as
+// exactly the thing the outreach copy spends a paragraph denying. The card is
+// Romanian because the places these links get shared are.
+export const metadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
+  title: TITLE,
+  description: DESCRIPTION,
+  openGraph: {
+    type: "website",
+    siteName: "Paznic",
+    title: "Site-ul firmei tale e în siguranță?",
+    description:
+      "Verificare gratuită în 10 secunde: certificat SSL, setări de securitate și dacă cineva poate trimite emailuri în numele domeniului tău. Fără cont, fără instalare.",
+    url: SITE_URL,
+    locale: "ro_RO",
+    images: [{ url: "/og.png", width: 1200, height: 630, alt: "Paznic — verificare gratuită a site-ului" }],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Site-ul firmei tale e în siguranță?",
+    description: "Verificare gratuită în 10 secunde. Fără cont, fără instalare.",
+    images: ["/og.png"],
+  },
+  icons: { icon: "/shield.png" },
 };
 
 const bodyStyle: React.CSSProperties = {
