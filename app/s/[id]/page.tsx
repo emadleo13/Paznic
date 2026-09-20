@@ -1,9 +1,11 @@
 import { notFound } from "next/navigation";
+import { headers } from "next/headers";
 import Link from "next/link";
 import { MarketingShell } from "../../_components/marketing-shell";
 import { ScanResultCard, type ScanResult } from "../../_components/scan-result";
 import { BuiltBy } from "../../_components/built-by";
 import { db } from "@/lib/supabase";
+import { recordShareView } from "@/lib/share-views";
 import { colors, page } from "@/lib/ui";
 import { toLanguage, tPublic, type Language } from "@/lib/i18n";
 
@@ -56,6 +58,12 @@ export default async function SharedScanPage({
     summary: { issues?: number; by_check?: ScanResult["by_check"] };
     created_at: string;
   };
+
+  // Count the open. Awaited rather than floated because a serverless function
+  // can be frozen the moment the response is returned, which would drop a
+  // detached promise and quietly undercount. It is one indexed update and it
+  // swallows its own errors, so it cannot fail or noticeably delay the page.
+  await recordShareView(params.id, headers().get("user-agent"));
 
   const result: ScanResult = {
     domain: row.domain,

@@ -184,6 +184,39 @@ create table if not exists public_scans (
 create index if not exists public_scans_ip_idx     on public_scans (ip_hash, created_at desc);
 create index if not exists public_scans_domain_idx on public_scans (domain, created_at desc);
 
+-- Whether a shared result was ever opened. Outreach sends a link and waits for
+-- a reply; with no reply and no other signal, "never saw it" and "saw it and
+-- didn't care" are indistinguishable, and they call for opposite fixes. These
+-- counters are the cheapest thing that separates them.
+--
+-- No cookie, no IP, no user-agent stored: a counter and two timestamps on a row
+-- that already exists. `views` counts every request; `human_views` excludes
+-- requests whose user-agent identifies a crawler or a mail-security scanner —
+-- Outlook Safe Links and friends fetch links out of mail before anyone reads
+-- it, so the raw count is an upper bound and on its own would be flattering
+-- and wrong.
+alter table public_scans add column if not exists views          integer not null default 0;
+alter table public_scans add column if not exists human_views    integer not null default 0;
+alter table public_scans add column if not exists first_viewed_at timestamptz;
+alter table public_scans add column if not exists last_viewed_at  timestamptz;
+
+-- Atomic increment. A read-then-write from the page would lose opens whenever
+-- two people follow the same link at once, and the whole point of the counter
+-- is that the number can be trusted.
+create or replace function record_share_view(scan_id uuid, is_human boolean)
+returns void
+language sql
+security definer
+set search_path = public
+as $$
+  update public_scans
+     set views           = views + 1,
+         human_views     = human_views + case when is_human then 1 else 0 end,
+         first_viewed_at = coalesce(first_viewed_at, now()),
+         last_viewed_at  = now()
+   where id = scan_id;
+$$;
+
 -- ── subscription_events — Stripe webhook audit, idempotency key ──────────────
 create table if not exists subscription_events (
   id               uuid primary key default gen_random_uuid(),
