@@ -8,7 +8,9 @@
 import type { RawFinding, Site } from "../../types";
 import { ERR_SLOW_NO_RESPONSE, type HttpProbe } from "../http";
 
-const SLOW_MS = 8_000;
+/** Above this, a site is reported as responding very slowly. Exported because
+ *  the dispatcher confirms a reading that lands near it before believing it. */
+export const SLOW_MS = 8_000;
 
 /** TLS-layer failures: the server is up, but browsers refuse the connection.
  *  The ssl check reports the root cause; this keeps uptime's wording honest. */

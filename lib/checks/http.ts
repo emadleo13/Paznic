@@ -49,16 +49,20 @@ const CONNECT_PROBE_MS = 3_000;
  */
 export const ERR_SLOW_NO_RESPONSE = "SLOW_NO_RESPONSE";
 
-/** What errorString() reports when our own deadline fired. */
-const TIMEOUT_ERROR = `timeout after ${TIMEOUT_MS}ms`;
+/** How a timeout is reported once we know the server is not merely slow. */
+const timeoutError = (ms: number) => `timeout after ${ms}ms`;
 
 const UA =
   "Mozilla/5.0 (compatible; PaznicBot/0.1; +https://paznic.app/bot) website-health-check";
 
-export async function rawHttp(url: string): Promise<HttpProbe> {
+/**
+ * @param timeoutMs deadline for this probe. Callers confirming a borderline
+ *   result pass a shorter one — see confirmedProbe in ./index.
+ */
+export async function rawHttp(url: string, timeoutMs: number = TIMEOUT_MS): Promise<HttpProbe> {
   const started = Date.now();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(url, {
@@ -84,12 +88,16 @@ export async function rawHttp(url: string): Promise<HttpProbe> {
       error: null,
     };
   } catch (err) {
-    let error = errorString(err);
-    if (error === TIMEOUT_ERROR && (await acceptsConnections(url))) {
-      error = ERR_SLOW_NO_RESPONSE;
-    }
+    // Identify our own deadline by the abort itself, not by the message it
+    // formats to — the message now varies with the caller's timeout.
+    const timedOut = err instanceof Error && err.name === "AbortError";
+    let error = timedOut
+      ? (await acceptsConnections(url))
+        ? ERR_SLOW_NO_RESPONSE
+        : timeoutError(timeoutMs)
+      : errorString(err);
     if (INCOMPLETE_CHAIN_ERRORS.has(error)) {
-      const repaired = await probeCompletingChain(url, started);
+      const repaired = await probeCompletingChain(url, started, timeoutMs);
       if (repaired) return repaired;
     }
     return {
@@ -113,7 +121,11 @@ export async function rawHttp(url: string): Promise<HttpProbe> {
  * every visitor sees fine. node:https rather than fetch, because fetch can't be
  * given extra intermediates; the connection is still fully verified.
  */
-async function probeCompletingChain(url: string, started: number): Promise<HttpProbe | null> {
+async function probeCompletingChain(
+  url: string,
+  started: number,
+  budgetMs: number,
+): Promise<HttpProbe | null> {
   let current = url;
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
     const target = new URL(current);
@@ -124,7 +136,7 @@ async function probeCompletingChain(url: string, started: number): Promise<HttpP
       if (extra.length > 0) ca = [...tls.rootCertificates, ...extra];
     }
 
-    const res = await requestOnce(target, ca, TIMEOUT_MS - (Date.now() - started));
+    const res = await requestOnce(target, ca, budgetMs - (Date.now() - started));
     if (!res) return null;
 
     if (res.status >= 300 && res.status < 400 && res.headers.location) {
@@ -248,7 +260,6 @@ async function acceptsConnections(url: string): Promise<boolean> {
 
 function errorString(err: unknown): string {
   if (err instanceof Error) {
-    if (err.name === "AbortError") return TIMEOUT_ERROR;
     // undici wraps the useful bit in `cause` (e.g. ENOTFOUND, ECONNREFUSED)
     const cause = (err as { cause?: { code?: string; message?: string } }).cause;
     if (cause?.code) return cause.code;
