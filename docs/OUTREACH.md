@@ -149,6 +149,61 @@ far above the ~2% that mailbox providers treat as normal. Losing a prospect to a
 dead address costs one prospect; teaching Gmail that this domain mails
 non-existent people costs every message after it.
 
+### Is it reaching the inbox? The seed test
+
+Silence has two very different causes — the mail went to spam, or it arrived
+and nobody cared — and nothing on the receiving side tells you which. The
+open counter on `/s/<id>` (`npm run outreach:views`) does not settle it
+either: it counts clicks, and the finding is already in the email body, so a
+reader can get the whole point without clicking. At a few percent click rate,
+zero clicks on a handful of links is the expected result even when every
+message was read.
+
+The test that does settle it takes ten minutes and costs nothing:
+
+1. Copy one real email exactly — same subject, same body, same link.
+2. Send it from `emad@emadai.dev` to one Gmail, one Yahoo and one
+   Outlook/Hotmail address. Use addresses that have **never** exchanged mail
+   with `emadai.dev`: a provider that has seen you before is kinder to you,
+   and the recipients have not.
+3. Check where each landed: Inbox, Promotions, or Spam. Do not click the link
+   (it would count as a reader).
+4. Optionally, send the same copy to the address mail-tester.com gives you:
+   it scores the message and names the reasons.
+
+Spam at Yahoo or Gmail means stop sending until it is fixed — the recipients
+are on exactly those providers, and more volume only teaches them faster.
+Inbox everywhere means the mail is being delivered and the silence is about
+the message, the offer, or simply time.
+
+One risk worth knowing when reading the result: an unsolicited message from
+an unknown sender, about security, mentioning fake invoices, with a link to a
+young domain, is structurally close to a phishing email. That is what filters
+look for. If the seed lands in spam, that shape is the first suspect — not
+SPF/DKIM, which pass.
+
+### Test the address you print, not just the one you send from
+
+The seed test above checks outbound mail. It says nothing about the address in
+the signature, and that one is easier to get wrong: `contact@paznic.eu` is
+forwarded (ImprovMX → a Gmail account), and a forwarded message arrives with
+the original `From:` but delivered by someone else's servers, which is exactly
+the shape SPF was invented to distrust. It can therefore be filed as spam
+while looking, from the sender's side, perfectly delivered.
+
+So send one message to the published address too, and check **where it landed,
+not just whether it arrived**. Then make it stick: a filter on the receiving
+account (`to:paznic.eu` → never send to spam) is worth more than any DNS
+change, because it survives whatever the forwarder does to the headers.
+
+This address is not decoration. It is in every outreach signature, so the most
+cautious prospect — the one who will not reply directly to a stranger but will
+write to the company address — lands there. It is also `LEGAL.privacyEmail`,
+which a privacy policy promises to answer within 30 days. A spam folder is not
+an answer.
+
+Check the spam folder before concluding that nobody replied.
+
 ---
 
 ## 3. Cold email template (Romanian)

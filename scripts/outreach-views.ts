@@ -108,9 +108,20 @@ async function main() {
   }
   console.log();
 
-  if (counted >= 5 && opened === 0) {
-    console.log("Nothing tracked has been opened. That points at delivery or the subject");
-    console.log("line, not at the offer — the offer is on the page nobody reached.\n");
+  // This counts CLICKS, not reads. The email body already states the finding,
+  // so a reader gets the point without clicking, and cold-email click rates
+  // are a few percent. Zero clicks on a handful of links is the expected
+  // result even when every message was read — it only starts to mean
+  // "nobody sees these" at a few dozen links, or alongside a seed test.
+  if (opened === 0 && counted > 0) {
+    if (counted < 20) {
+      console.log(`No clicks yet — expected at ${counted} link(s) even if every email was read.`);
+      console.log("Clicks undercount readers: the finding is in the email body. To learn whether");
+      console.log("mail reaches the inbox at all, run a seed test (docs/OUTREACH.md).\n");
+    } else {
+      console.log("No clicks across 20+ links. That points at delivery or the subject line —");
+      console.log("run a seed test before changing the offer.\n");
+    }
   }
 }
 
