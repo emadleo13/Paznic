@@ -1,12 +1,12 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { supabaseServer } from "@/lib/supabase-server";
-import { db } from "@/lib/supabase";
-import { verificationInstructions } from "@/lib/verification";
+import { ensureVerificationToken, verificationInstructions } from "@/lib/verification";
 import { colors, page, card, SEVERITY_COLOR } from "@/lib/ui";
 import { SEVERITY_EMOJI } from "@/lib/severity";
 import { VerifyPanel } from "./verify-panel";
 import { ScanButton } from "./scan-button";
+import { RemoveSiteButton } from "./remove-site-button";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -119,18 +119,17 @@ export default async function SiteDetailPage({ params }: { params: { id: string 
     .limit(8);
   const scans = (scansData ?? []) as Scan[];
 
-  // Unverified → fetch the latest pending token (service role) for instructions.
+  // Unverified → the code to show. ensureVerificationToken creates one if the
+  // site has none and renews an expired one (same token, so a DNS record the
+  // owner already added keeps working). Safe to call with the service role:
+  // the RLS-scoped read above already proved this user owns the site.
   let token: string | null = null;
   if (!site.verified) {
-    const { data: v } = await db()
-      .from("site_verifications")
-      .select("token")
-      .eq("site_id", site.id)
-      .eq("status", "pending")
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    token = (v as { token?: string } | null)?.token ?? null;
+    try {
+      token = await ensureVerificationToken(site.id);
+    } catch {
+      token = null;
+    }
   }
 
   return (
@@ -171,7 +170,7 @@ export default async function SiteDetailPage({ params }: { params: { id: string 
             <VerifyPanel token={token} instructions={verificationInstructions(site.domain, token)} />
           ) : (
             <p style={{ color: colors.muted }}>
-              No active verification token. Remove and re-add this site to get a fresh one.
+              We couldn&apos;t load your verification code just now. Please reload this page.
             </p>
           )}
         </section>
@@ -235,6 +234,12 @@ export default async function SiteDetailPage({ params }: { params: { id: string 
           </section>
         </>
       )}
+
+      <section
+        style={{ marginTop: 40, paddingTop: 20, borderTop: `1px solid ${colors.border}` }}
+      >
+        <RemoveSiteButton siteId={site.id} domain={site.domain} verified={site.verified} />
+      </section>
     </main>
   );
 }

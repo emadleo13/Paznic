@@ -21,14 +21,12 @@ import { runChecks } from "@/lib/checks";
 import { computeScore } from "@/lib/scoring";
 import { db } from "@/lib/supabase";
 import { log } from "@/lib/logger";
-import type { SecurityCheckType, Site } from "@/lib/types";
+import { PUBLIC_CHECKS } from "@/lib/plans";
+import type { Site } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
-
-/** No path probing — only what loading the page already reveals. */
-const PUBLIC_CHECKS: SecurityCheckType[] = ["uptime", "ssl", "headers", "dns_email"];
 
 const PER_IP_PER_HOUR = 5;
 const PER_DOMAIN_PER_HOUR = 3;

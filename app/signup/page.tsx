@@ -1,8 +1,16 @@
+import { headers } from "next/headers";
 import { AuthForm } from "@/app/auth/auth-form";
+import { isLanguage, languageFromAcceptLanguage } from "@/lib/i18n";
 
 export const metadata = { title: "Create account — Paznic" };
 export const dynamic = "force-dynamic";
 
-export default function SignupPage() {
-  return <AuthForm mode="signup" />;
+export default function SignupPage({ searchParams }: { searchParams: { lang?: string } }) {
+  // ?lang= is carried by the links on the Romanian /s/<id> page; otherwise the
+  // browser's own preference decides. Either way the visitor sees the choice on
+  // the form and can change it before the first report is written.
+  const language = isLanguage(searchParams.lang)
+    ? searchParams.lang
+    : languageFromAcceptLanguage(headers().get("accept-language"));
+  return <AuthForm mode="signup" defaultLanguage={language} />;
 }

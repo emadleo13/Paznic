@@ -2,105 +2,91 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { currentUser } from "@/lib/supabase-server";
+import { currentUser, supabaseServer } from "@/lib/supabase-server";
 import { db } from "@/lib/supabase";
-import { generateToken } from "@/lib/verification";
-import { PLANS } from "@/lib/plans";
-import type { PlanTier } from "@/lib/types";
+import { addSiteForAccount, removeSiteForAccount } from "@/lib/sites";
 import { toLanguage } from "@/lib/i18n";
+import { retranslateAccount } from "@/lib/agents/diagnostician";
 
 export type AddSiteState = { error?: string } | null;
-
-function normalizeDomain(input: string): string | null {
-  const host = input
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, "")
-    .replace(/\/.*$/, "")
-    .replace(/:\d+$/, "");
-  if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(host)) return null;
-  return host;
-}
 
 export async function addSite(_prev: AddSiteState, formData: FormData): Promise<AddSiteState> {
   const user = await currentUser();
   if (!user) return { error: "Your session expired — please sign in again." };
 
-  const raw = String(formData.get("domain") ?? "");
-  const domain = normalizeDomain(raw);
-  if (!domain) return { error: "Enter a valid domain, e.g. example.com" };
-
-  // Writes go through the service role (no RLS INSERT policy), but every row is
-  // scoped to the authenticated user's id — never trust a client-supplied id.
-  const service = db();
-
-  const { data: acct } = await service
-    .from("accounts")
-    .select("plan")
-    .eq("id", user.id)
-    .maybeSingle();
-  const plan = PLANS[((acct as { plan?: PlanTier } | null)?.plan ?? "free") as PlanTier];
-
-  const { count } = await service
-    .from("sites")
-    .select("id", { count: "exact", head: true })
-    .eq("account_id", user.id);
-
-  if ((count ?? 0) >= plan.maxSites) {
-    return {
-      error: `Your ${plan.tier} plan allows ${plan.maxSites} site${plan.maxSites === 1 ? "" : "s"}. Upgrade to add more.`,
-    };
-  }
-
-  const { data: site, error } = await service
-    .from("sites")
-    .upsert(
-      { account_id: user.id, domain, url: `https://${domain}`, verified: false },
-      { onConflict: "account_id,domain" },
-    )
-    .select("id")
-    .single();
-  if (error || !site) return { error: error?.message ?? "Could not create the site." };
-
-  const siteId = (site as { id: string }).id;
-  const token = generateToken();
-  const { error: vErr } = await service.from("site_verifications").insert({
-    site_id: siteId,
-    method: "dns_txt",
-    token,
-    status: "pending",
-  });
-  if (vErr) return { error: vErr.message };
+  // Every row is scoped to the authenticated user's id — never a client-supplied one.
+  const result = await addSiteForAccount(user.id, String(formData.get("domain") ?? ""));
+  if ("error" in result) return { error: result.error };
 
   revalidatePath("/dashboard");
-  redirect(`/dashboard/sites/${siteId}`);
+  redirect(`/dashboard/sites/${result.siteId}`);
 }
+
+export type RemoveSiteState = { error?: string } | null;
+
+export async function removeSite(siteId: string): Promise<RemoveSiteState> {
+  const user = await currentUser();
+  if (!user) return { error: "Your session expired — please sign in again." };
+
+  // Ownership is proved through RLS (the user's own client sees only their
+  // sites), and the delete itself is scoped to their account id as well.
+  const { data: owned } = await supabaseServer().from("sites").select("id").eq("id", siteId).maybeSingle();
+  if (!owned) return { error: "Site not found." };
+
+  const result = await removeSiteForAccount(user.id, siteId);
+  if (result.error) return { error: result.error };
+
+  revalidatePath("/dashboard");
+  redirect("/dashboard");
+}
+
+export type LanguageResult =
+  /** pending: some texts are still in the old language and will be
+   *  translated by the next scan. */
+  | { ok: true; changed: boolean; translated: number; pending: boolean }
+  | { ok: false; error: string };
+
+/** Time the switch may spend translating before handing the rest to the next
+ *  scan. The dashboard page allows 60s (maxDuration); this leaves headroom. */
+const TRANSLATE_BUDGET_MS = 40_000;
+/** Back-to-back switches translate only once; the next scan does the rest.
+ *  Each immediate translation is a model call, and a toggle is free to click. */
+const TRANSLATE_COOLDOWN_MS = 60_000;
 
 /**
  * Report language — the language the AI writes findings in and the alert email
  * is sent in. Stored on the account, so it applies to every site the customer
- * owns.
+ * owns. Existing texts are translated right away (see retranslateAccount);
+ * nothing is deleted, so a free-plan report can no longer be lost to a switch.
  */
-export async function setLanguage(formData: FormData): Promise<void> {
+export async function setLanguage(formData: FormData): Promise<LanguageResult> {
   const user = await currentUser();
-  if (!user) return;
+  if (!user) return { ok: false, error: "Your session expired — please sign in again." };
 
   const language = toLanguage(formData.get("language"));
-
   const service = db();
-  await service.from("accounts").update({ language }).eq("id", user.id);
 
-  // The cached AI text is in the OLD language. Clearing it marks every finding
-  // as needing an explanation again; the next scan regenerates it in the new
-  // language (see the missingExplanation gate in lib/findings.ts).
-  const { data: sites } = await service.from("sites").select("id").eq("account_id", user.id);
-  const siteIds = ((sites ?? []) as Array<{ id: string }>).map((s) => s.id);
-  if (siteIds.length > 0) {
-    await service
-      .from("findings")
-      .update({ ai_title: null, ai_explanation: null, ai_remediation: null })
-      .in("site_id", siteIds);
+  const { data: account } = await service
+    .from("accounts")
+    .select("language, language_updated_at")
+    .eq("id", user.id)
+    .maybeSingle();
+  const current = account as { language?: string; language_updated_at?: string | null } | null;
+  if (current?.language === language) return { ok: true, changed: false, translated: 0, pending: false };
+
+  const { error } = await service
+    .from("accounts")
+    .update({ language, language_updated_at: new Date().toISOString() })
+    .eq("id", user.id);
+  if (error) return { ok: false, error: "Could not save the language. Please try again." };
+
+  const lastChange = current?.language_updated_at ? new Date(current.language_updated_at).getTime() : 0;
+  if (Date.now() - lastChange < TRANSLATE_COOLDOWN_MS) {
+    revalidatePath("/dashboard", "layout");
+    return { ok: true, changed: true, translated: 0, pending: true };
   }
 
-  revalidatePath("/dashboard");
+  const { translated, remaining } = await retranslateAccount(user.id, language, TRANSLATE_BUDGET_MS);
+  revalidatePath("/dashboard", "layout");
+  return { ok: true, changed: true, translated, pending: remaining > 0 };
 }

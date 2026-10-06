@@ -3,6 +3,7 @@
 import { redirect } from "next/navigation";
 import { supabaseServer } from "@/lib/supabase-server";
 import { env } from "@/lib/env";
+import { toLanguage } from "@/lib/i18n";
 
 export type AuthState = { error?: string; notice?: string } | null;
 
@@ -24,11 +25,15 @@ export async function signUp(_prev: AuthState, formData: FormData): Promise<Auth
   if (!email) return { error: "An email is required." };
   if (password.length < 8) return { error: "Password must be at least 8 characters." };
 
+  // Read by the handle_new_user trigger (supabase/schema.sql) into
+  // accounts.language, so the welcome scan writes in it.
+  const language = toLanguage(formData.get("language"));
+
   const supabase = supabaseServer();
   const { data, error } = await supabase.auth.signUp({
     email,
     password,
-    options: { emailRedirectTo: `${env.appUrl}/dashboard` },
+    options: { emailRedirectTo: `${env.appUrl}/dashboard`, data: { language } },
   });
   if (error) return { error: error.message };
 

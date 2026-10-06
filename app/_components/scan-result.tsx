@@ -2,7 +2,7 @@ import Link from "next/link";
 import { colors, card } from "@/lib/ui";
 import { tPublic } from "@/lib/i18n";
 import type { Language } from "@/lib/i18n";
-import type { SecurityCheckType } from "@/lib/types";
+import { PUBLIC_CHECKS } from "@/lib/plans";
 
 export type CheckSummary = { issues: number; worst: "green" | "yellow" | "red" };
 export type ScanResult = {
@@ -13,7 +13,13 @@ export type ScanResult = {
   by_check: Record<string, CheckSummary>;
 };
 
-const ORDER: SecurityCheckType[] = ["uptime", "ssl", "headers", "dns_email"];
+const ORDER = PUBLIC_CHECKS;
+
+/** Signup link that keeps the page's language, so a reader of the Romanian
+ *  result page gets a Romanian report after signing up. */
+export function signupHref(language: Language): string {
+  return language === "en" ? "/signup" : `/signup?lang=${language}`;
+}
 
 export function scoreColor(score: number): string {
   if (score >= 85) return colors.green;
@@ -88,7 +94,7 @@ export function ScanResultCard({
           {result.issues > 0 ? s.withheld : s.allClean}
         </p>
         <Link
-          href="/signup"
+          href={signupHref(language)}
           style={{
             display: "inline-block",
             background: colors.accent,

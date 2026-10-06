@@ -9,7 +9,7 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "scan:local": "tsx scripts/scan-local.ts",
-    "test": "tsx scripts/test-diff.ts && tsx scripts/test-email-events.ts && tsx scripts/test-outreach.ts && tsx scripts/test-aia.ts && tsx scripts/test-uptime.ts && tsx scripts/test-share-views.ts && tsx scripts/test-confirmed-probe.ts && tsx scripts/test-selftest.ts",
+    "test": "tsx scripts/test-diff.ts && tsx scripts/test-email-events.ts && tsx scripts/test-outreach.ts && tsx scripts/test-aia.ts && tsx scripts/test-uptime.ts && tsx scripts/test-share-views.ts && tsx scripts/test-confirmed-probe.ts && tsx scripts/test-selftest.ts && tsx scripts/test-cms.ts && tsx scripts/test-ssl.ts && tsx scripts/test-ai-timeout.ts && tsx scripts/test-invariants.ts && tsx scripts/test-watchman.ts",
     "email:test": "tsx scripts/test-email.ts",
     "outreach": "tsx scripts/outreach.ts",
     "outreach:views": "tsx scripts/outreach-views.ts",
@@ -31,5 +31,8 @@
     "@types/react-dom": "^18.3.0",
     "tsx": "^4.19.1",
     "typescript": "^5.5.4"
+  },
+  "allowScripts": {
+    "esbuild@0.28.0": true
   }
 }

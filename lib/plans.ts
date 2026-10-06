@@ -32,6 +32,18 @@ const ALL_CHECKS: SecurityCheckType[] = [
   "dns_email",
 ];
 
+/**
+ * What the public "check my website" box (and outreach) runs on a domain whose
+ * owner has not signed up: only what loading the page already reveals, so no
+ * cms_version (it requests /readme.html). Also the display order on /s/<id>.
+ *
+ * Every plan must run at least these. The public result tells a stranger
+ * "you have N email-spoofing issues — sign up free to see them"; a free plan
+ * without dns_email made those issues vanish the moment they signed up, and the
+ * score jump from 67 to 75. scripts/test-invariants.ts enforces the subset.
+ */
+export const PUBLIC_CHECKS: SecurityCheckType[] = ["uptime", "ssl", "headers", "dns_email"];
+
 export const PLANS: Record<PlanTier, PlanConfig> = {
   free: {
     tier: "free",
@@ -39,7 +51,7 @@ export const PLANS: Record<PlanTier, PlanConfig> = {
     priceEur: 0,
     audience: "One site, checked every week. Enough to know if something breaks.",
     frequency: "weekly",
-    checks: ["uptime", "ssl", "headers"],
+    checks: [...PUBLIC_CHECKS],
     maxSites: 1,
     aiExplanations: false,
   },

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useFormState, useFormStatus } from "react-dom";
 import { signIn, signUp, type AuthState } from "./actions";
 import { colors, input, label, button } from "@/lib/ui";
+import { DEFAULT_LANGUAGE, LANGUAGES, type Language } from "@/lib/i18n";
 
 function SubmitButton({ children }: { children: string }) {
   const { pending } = useFormStatus();
@@ -14,7 +15,14 @@ function SubmitButton({ children }: { children: string }) {
   );
 }
 
-export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
+export function AuthForm({
+  mode,
+  defaultLanguage = DEFAULT_LANGUAGE,
+}: {
+  mode: "signin" | "signup";
+  /** Signup only: the pre-selected report language. */
+  defaultLanguage?: Language;
+}) {
   const action = mode === "signin" ? signIn : signUp;
   const [state, formAction] = useFormState<AuthState, FormData>(action, null);
 
@@ -52,6 +60,28 @@ export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
             required
           />
         </label>
+        {isSignin ? null : (
+          <>
+            <div style={{ height: 14 }} />
+            {/* Chosen here, not later: the first scan runs once, right after
+                the domain is verified, and its report is written in this
+                language. */}
+            <label style={label}>
+              Report language
+              <select
+                name="language"
+                defaultValue={defaultLanguage}
+                style={{ ...input, appearance: "auto" }}
+              >
+                {LANGUAGES.map((l) => (
+                  <option key={l.code} value={l.code}>
+                    {l.nativeLabel}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
+        )}
         <div style={{ height: 22 }} />
         <SubmitButton>{isSignin ? "Sign in" : "Create account"}</SubmitButton>
 

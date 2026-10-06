@@ -35,6 +35,8 @@ function existing(
   /** Stored findings normally already carry their AI text; pass null to model a
    *  finding whose cached explanation was cleared (e.g. a language switch). */
   aiExplanation: string | null = "cached explanation",
+  /** Language the cached text is in (null: written before this was tracked). */
+  aiLanguage: string | null = "en",
 ): Finding {
   const now = new Date().toISOString();
   return {
@@ -51,6 +53,7 @@ function existing(
     ai_title: aiExplanation ? "cached title" : null,
     ai_explanation: aiExplanation,
     ai_remediation: aiExplanation ? "cached remediation" : null,
+    ai_language: aiExplanation ? aiLanguage : null,
     first_seen_at: now,
     last_seen_at: now,
     resolved_at: state === "resolved" ? now : null,
@@ -140,11 +143,11 @@ console.log("\nshouldAlert:");
   );
 }
 
-console.log("\nre-explanation gate (language switch):");
+console.log("\nre-explanation gate (missing text):");
 {
-  // setLanguage clears the cached AI text. The finding itself has not changed,
-  // so a purely state-based gate would never re-run the model and the customer
-  // would keep reading the old language.
+  // A finding whose text is missing (the AI call failed, or stale text was
+  // cleared after a change) has not changed itself, so a purely state-based
+  // gate would never re-run the model and the text would never arrive.
   const cleared = diffFindings([existing("a", "active", "yellow", "t", null)], [raw("a")]);
   check("unchanged finding with cleared AI text → needs AI", cleared.needsAi.length, 1);
   check("…and is still just an update, not an insert", cleared.toInsert.length, 0);
@@ -156,6 +159,66 @@ console.log("\nre-explanation gate (language switch):");
 
   const greenCleared = diffFindings([existing("g", "active", "green", "t", null)], [raw("g", "green")]);
   check("green finding with cleared AI text → still no AI", greenCleared.needsAi.length, 0);
+}
+
+console.log("\nalerts fire on news only (the repeat-alert bug):");
+{
+  // Free plan: a red finding never gets AI text after the welcome scan, so it
+  // stays "unexplained". It used to count as new/changed on EVERY scan, and
+  // Herald re-sent the same "urgent" email weekly (hourly on Pro if AI failed).
+  const unexplainedRed = diffFindings([existing("r", "active", "red", "t", null)], [raw("r", "red")], "en");
+  check("unchanged red w/o text → still wants a text", unexplainedRed.needsAi.length, 1);
+  check("unchanged red w/o text → NOT news", unexplainedRed.newOrChanged.length, 0);
+  check(
+    "unchanged red w/o text → no alert",
+    shouldAlert({ newOrChanged: unexplainedRed.newOrChanged, score: 75, previousScore: 75 }),
+    false,
+  );
+
+  const brandNewRed = diffFindings([], [raw("r", "red")], "en");
+  check("brand-new red → news", brandNewRed.newOrChanged.length, 1);
+  check(
+    "brand-new red → alert",
+    shouldAlert({ newOrChanged: brandNewRed.newOrChanged, score: 75, previousScore: 100 }),
+    true,
+  );
+
+  const escalated = diffFindings([existing("r", "active", "yellow")], [raw("r", "red")], "en");
+  check("yellow → red → news", escalated.newOrChanged.map((f) => f.fingerprint), ["r"]);
+
+  const reopened = diffFindings([existing("r", "resolved", "red")], [raw("r", "red")], "en");
+  check("resolved red comes back → news", reopened.newOrChanged.length, 1);
+
+  const translating = diffFindings([existing("r", "active", "red", "t", "text", "en")], [raw("r", "red")], "ro");
+  check("red being translated → NOT news", translating.newOrChanged.length, 0);
+}
+
+console.log("\nlanguage: translate, don't delete:");
+{
+  const enText = existing("a", "active", "yellow", "t", "explained", "en");
+
+  const switched = diffFindings([enText], [raw("a")], "ro");
+  check("text in en, account in ro → needs translation", switched.needsTranslation.map((f) => f.fingerprint), ["a"]);
+  check("…which is also in needsAi (superset)", switched.needsAi.length, 1);
+
+  const same = diffFindings([enText], [raw("a")], "en");
+  check("text already in the account's language → nothing", [same.needsAi.length, same.needsTranslation.length], [0, 0]);
+
+  const legacy = diffFindings([existing("a", "active", "yellow", "t", "explained", null)], [raw("a")], "ro");
+  check("text with unrecorded language → translated once", legacy.needsTranslation.length, 1);
+
+  const noLanguage = diffFindings([enText], [raw("a")]);
+  check("caller without a language → no translation check", noLanguage.needsTranslation.length, 0);
+
+  const missing = diffFindings([existing("a", "active", "yellow", "t", null)], [raw("a")], "ro");
+  check("no text at all → needsAi, but NOT a translation", [missing.needsAi.length, missing.needsTranslation.length], [1, 0]);
+
+  const green = diffFindings([existing("g", "active", "green", "t", "x", "en")], [raw("g", "green")], "ro");
+  check("green findings are never translated", green.needsTranslation.length, 0);
+
+  const changed = diffFindings([existing("a", "active", "yellow", "old")], [raw("a", "yellow", "new")], "en");
+  check("update entries carry the fingerprint (to clear stale text)", changed.toUpdate[0]?.fingerprint, "a");
+  check("a changed finding is news, not a translation", [changed.newOrChanged.length, changed.needsTranslation.length], [1, 0]);
 }
 
 console.log("\ncomputeScore (per-check penalty caps):");

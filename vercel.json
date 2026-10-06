@@ -12,6 +12,9 @@
     },
     "app/api/sites/verify/route.ts": {
       "maxDuration": 60
+    },
+    "app/api/agents/watchman/route.ts": {
+      "maxDuration": 60
     }
   }
 }

@@ -42,10 +42,16 @@ export interface Explanation {
 
 const MAX_TOKENS = 3000;
 
+export interface ExplainOptions {
+  /** Time this call may take; a caller with a deadline passes what is left. */
+  timeoutMs?: number;
+}
+
 export async function explainFindings(
-  site: Site,
+  site: Pick<Site, "domain">,
   findings: RawFinding[],
   language: Language = DEFAULT_LANGUAGE,
+  options: ExplainOptions = {},
 ): Promise<Explanation[]> {
   if (findings.length === 0) return [];
 
@@ -82,7 +88,9 @@ export async function explainFindings(
   ].join("\n");
 
   try {
-    const { text, provider, model } = await complete(prompt, MAX_TOKENS);
+    const { text, provider, model } = await complete(prompt, MAX_TOKENS, {
+      timeoutMs: options.timeoutMs,
+    });
     log.info("diagnostician completion", { site: site.domain, provider, model, language });
 
     const parsed = ResponseSchema.safeParse(JSON.parse(stripFences(text)));
@@ -106,22 +114,113 @@ export async function explainFindings(
   }
 }
 
-/** Cache AI text on the finding rows so it's never regenerated for the same state. */
+/** Cache AI text on the finding rows so it's never regenerated for the same
+ *  state — tagged with its language, so a language switch can tell which
+ *  texts need translating instead of deleting them all. */
 export async function persistExplanations(
   siteId: string,
   explanations: Explanation[],
+  language: Language,
 ): Promise<void> {
   const client = db();
   for (const e of explanations) {
     const { error } = await client
       .from("findings")
-      .update({ ai_title: e.title, ai_explanation: e.explanation, ai_remediation: e.remediation })
+      .update({
+        ai_title: e.title,
+        ai_explanation: e.explanation,
+        ai_remediation: e.remediation,
+        ai_language: language,
+      })
       .eq("site_id", siteId)
       .eq("fingerprint", e.fingerprint);
     if (error) {
       log.warn("diagnostician: persist failed", { fingerprint: e.fingerprint, error: error.message });
     }
   }
+}
+
+export interface RetranslateResult {
+  /** Findings whose text is now in the requested language. */
+  translated: number;
+  /** Findings still in another language — the next scan picks them up
+   *  (diffFindings → needsTranslation), on every plan. */
+  remaining: number;
+}
+
+/**
+ * Re-write an account's existing AI texts in a new language, now, within a
+ * time budget — what a language switch calls.
+ *
+ * The old way was to delete every text and let the next scan regenerate it.
+ * On the free plan the next scan has no AI, so the welcome scan's plain-language
+ * report — the one thing that shows a free user what Paznic is for — vanished
+ * for good the moment they picked Română. Nothing is deleted any more: until a
+ * finding is translated it keeps the text it had.
+ */
+export async function retranslateAccount(
+  accountId: string,
+  language: Language,
+  budgetMs: number,
+): Promise<RetranslateResult> {
+  const started = Date.now();
+  const client = db();
+
+  const { data: sites } = await client.from("sites").select("id, domain").eq("account_id", accountId);
+  const jobs: Array<{ site: { id: string; domain: string }; findings: RawFinding[] }> = [];
+  for (const site of (sites ?? []) as Array<{ id: string; domain: string }>) {
+    const { data } = await client
+      .from("findings")
+      .select("check_type, fingerprint, severity, title, evidence")
+      .eq("site_id", site.id)
+      .neq("state", "resolved")
+      .neq("severity", "green")
+      .not("ai_explanation", "is", null)
+      .or(`ai_language.is.null,ai_language.neq.${language}`);
+    const findings = (data ?? []) as RawFinding[];
+    if (findings.length > 0) jobs.push({ site, findings });
+  }
+
+  const total = jobs.reduce((n, j) => n + j.findings.length, 0);
+  let translated = 0;
+
+  // A few sites at a time; whatever does not fit in the budget waits for the
+  // next scan rather than outliving the request.
+  const CONCURRENCY = 3;
+  const MIN_CALL_MS = 8_000;
+  for (let i = 0; i < jobs.length; i += CONCURRENCY) {
+    const left = budgetMs - (Date.now() - started);
+    if (left < MIN_CALL_MS) break;
+    const results = await Promise.all(
+      jobs.slice(i, i + CONCURRENCY).map(async ({ site, findings }) => {
+        const explanations = await explainFindings(site, findings, language, { timeoutMs: left - 1_000 });
+        if (explanations.length > 0) await persistExplanations(site.id, explanations, language);
+        return explanations.length;
+      }),
+    );
+    translated += results.reduce((a, b) => a + b, 0);
+  }
+
+  log.info("retranslate", { language, total, translated, ms: Date.now() - started });
+  return { translated, remaining: total - translated };
+}
+
+/**
+ * Drop AI text that no longer describes its finding: the finding changed in
+ * this scan (new severity or title) but got no fresh explanation — the plan
+ * has no AI, or the call failed. Kept, it showed the old state's translated
+ * title over the new facts, and because the finding then looked "explained"
+ * the next scan never retried. Without it the dashboard falls back to the
+ * accurate deterministic title and fix text, and a retry happens next scan.
+ */
+export async function clearExplanations(siteId: string, fingerprints: string[]): Promise<void> {
+  if (fingerprints.length === 0) return;
+  const { error } = await db()
+    .from("findings")
+    .update({ ai_title: null, ai_explanation: null, ai_remediation: null, ai_language: null })
+    .eq("site_id", siteId)
+    .in("fingerprint", fingerprints);
+  if (error) log.warn("diagnostician: clearing stale text failed", { error: error.message });
 }
 
 function stripFences(text: string): string {

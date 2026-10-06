@@ -63,6 +63,9 @@ export interface Finding {
   ai_title: string | null;
   ai_explanation: string | null;
   ai_remediation: string | null;
+  /** Language the ai_* text is written in; null for rows explained before
+   *  this was tracked (treated as "not known to match"). */
+  ai_language: string | null;
   first_seen_at: string;
   last_seen_at: string;
   resolved_at: string | null;

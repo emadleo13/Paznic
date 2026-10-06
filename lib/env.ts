@@ -47,14 +47,25 @@ export const env = {
   //   AI_PROVIDER=openrouter → free model (default, for testing)
   //   AI_PROVIDER=anthropic  → Claude (higher quality, for real customers)
   // Unset → prefer openrouter when its key exists, else anthropic.
+  // Getters, like the secrets above: read when used, not when imported.
   ai: {
-    provider: optional("AI_PROVIDER"),
-    openrouterApiKey: optional("OPENROUTER_API_KEY"),
+    get provider() {
+      return optional("AI_PROVIDER");
+    },
+    get openrouterApiKey() {
+      return optional("OPENROUTER_API_KEY");
+    },
     // NOTE: OpenRouter's ":free" model slugs are withdrawn without notice — the
     // previous default and the one that was configured in production both
     // started returning 404 "unavailable for free". Treat any free model as a
     // testing convenience, never as something a customer depends on.
-    openrouterModel: optional("OPENROUTER_MODEL") ?? "nvidia/nemotron-3-super-120b-a12b:free",
+    get openrouterModel() {
+      return optional("OPENROUTER_MODEL") ?? "nvidia/nemotron-3-super-120b-a12b:free";
+    },
+    /** Only for tests; the Anthropic SDK reads ANTHROPIC_BASE_URL itself. */
+    get openrouterBaseUrl() {
+      return optional("OPENROUTER_BASE_URL") ?? "https://openrouter.ai/api/v1";
+    },
   },
 
   // ── Optional integrations ──────────────────────────────────────────────────

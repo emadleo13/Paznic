@@ -23,6 +23,7 @@ export async function POST(
   _req: Request,
   { params }: { params: { id: string } },
 ): Promise<Response> {
+  const deadline = Date.now() + 55_000; // the 60s function budget, with headroom
   const supabase = supabaseServer();
 
   const {
@@ -42,7 +43,7 @@ export async function POST(
     return Response.json({ ok: false, reason: "Site not found." }, { status: 404 });
   }
 
-  const result = await scanSiteOnDemand(params.id);
+  const result = await scanSiteOnDemand(params.id, { deadline });
 
   if (!result.ok) {
     // 429 for the cooldown, 403 for the verification/paused gates.

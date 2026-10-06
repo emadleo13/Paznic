@@ -22,11 +22,11 @@ import { readFileSync } from "node:fs";
 import { runChecks } from "../lib/checks";
 import { computeScore } from "../lib/scoring";
 import { scoreLabel } from "../lib/scoring";
-import type { SecurityCheckType, Site } from "../lib/types";
+import type { Site } from "../lib/types";
 import { toLanguage, type Language } from "../lib/i18n";
 import { headline } from "../lib/outreach-headline";
+import { PUBLIC_CHECKS } from "../lib/plans";
 
-const PUBLIC_CHECKS: SecurityCheckType[] = ["uptime", "ssl", "headers", "dns_email"];
 const CONCURRENCY = 4;
 const APP_URL = process.env.APP_URL ?? "https://paznic.eu";
 

@@ -13,7 +13,7 @@
 import { isAuthorized, unauthorized } from "@/lib/auth";
 import { db } from "@/lib/supabase";
 import { env } from "@/lib/env";
-import { generateToken, verificationInstructions } from "@/lib/verification";
+import { ensureVerificationToken, verificationInstructions } from "@/lib/verification";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -67,34 +67,42 @@ export async function POST(req: Request): Promise<Response> {
     accountId = (acct as any).id;
   }
 
-  const { data: site, error: siteErr } = await client
+  // Re-adding an existing site must not un-verify it (an upsert with
+  // verified=false used to), so look it up before inserting.
+  const { data: existing } = await client
     .from("sites")
-    .upsert(
-      { account_id: accountId, domain, url: `https://${domain}`, verified: false },
-      { onConflict: "account_id,domain" },
-    )
     .select("id, verified")
-    .single();
-  if (siteErr || !site) {
-    return Response.json({ ok: false, error: `could not create site: ${siteErr?.message}` }, { status: 500 });
+    .eq("account_id", accountId)
+    .eq("domain", domain)
+    .maybeSingle();
+  let site = existing as { id: string; verified: boolean } | null;
+  if (!site) {
+    const { data: created, error: siteErr } = await client
+      .from("sites")
+      .insert({ account_id: accountId, domain, url: `https://${domain}` })
+      .select("id, verified")
+      .single();
+    if (siteErr || !created) {
+      return Response.json({ ok: false, error: `could not create site: ${siteErr?.message}` }, { status: 500 });
+    }
+    site = created as { id: string; verified: boolean };
   }
 
-  const token = generateToken();
-  const { error: vErr } = await client.from("site_verifications").insert({
-    site_id: (site as any).id,
-    method: "dns_txt",
-    token,
-    status: "pending",
-  });
-  if (vErr) {
-    return Response.json({ ok: false, error: `could not create verification: ${vErr.message}` }, { status: 500 });
+  // Same code as before if one exists (renewed if it had expired), so a link
+  // already sent to the customer stays valid.
+  let token: string;
+  try {
+    token = await ensureVerificationToken(site.id);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return Response.json({ ok: false, error: `could not create verification: ${message}` }, { status: 500 });
   }
 
   return Response.json({
     ok: true,
-    site_id: (site as any).id,
+    site_id: site.id,
     domain,
-    already_verified: (site as any).verified,
+    already_verified: site.verified,
     verify_url: `${env.appUrl}/verify/${token}`,
     instructions: verificationInstructions(domain, token),
   });

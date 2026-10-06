@@ -13,6 +13,15 @@
  * cost anything. Check titles must therefore be deterministic — volatile data
  * (latency, days-to-expiry) belongs in evidence, or every scan looks changed.
  *
+ * Three questions are answered separately, because they used to share one
+ * list and the answers leaked into each other:
+ *   - Is this news?            → newOrChanged  (Herald alerts on these only)
+ *   - Does it need a new text? → needsAi       (plan-gated AI call)
+ *   - Only the wrong language? → needsTranslation (allowed on every plan)
+ * When "needs a text" also meant "is news", an unchanged red finding without
+ * AI text — every red finding on the free plan, or any finding whose AI call
+ * failed — re-sent the same "urgent" email on every scan.
+ *
  * `diffFindings` is pure (table-driven-testable); `applyScanFindings` persists.
  */
 
@@ -25,6 +34,7 @@ export interface FindingDiff {
   /** Existing finding id → updated fields, for changed/active transitions. */
   toUpdate: Array<{
     id: string;
+    fingerprint: string;
     state: FindingState;
     severity: RawFinding["severity"];
     title: string;
@@ -34,15 +44,37 @@ export interface FindingDiff {
   }>;
   /** Existing finding ids absent from this scan → mark resolved. */
   toResolve: string[];
-  /** The subset (new + changed) that should be sent to Claude. */
+  /** Non-green findings that are new, re-opened or changed in this scan — the
+   *  only ones that can make news (an alert). */
+  newOrChanged: RawFinding[];
+  /** Non-green findings that should get an explanation on an AI-enabled plan:
+   *  newOrChanged, plus unchanged ones that have no text yet (the AI call
+   *  failed last time, or the site moved to a plan with AI). Superset of
+   *  needsTranslation. */
   needsAi: RawFinding[];
+  /** Unchanged non-green findings whose existing text is in another language
+   *  than the account's. Re-explaining these is translation, not a new
+   *  feature, so it runs on every plan — including free, where the welcome
+   *  scan's text would otherwise be lost to a language switch. */
+  needsTranslation: RawFinding[];
 }
 
-export function diffFindings(existing: Finding[], raw: RawFinding[]): FindingDiff {
+/**
+ * @param language the account's report language. Omit it to skip the
+ *   translation check (tests and callers that don't care).
+ */
+export function diffFindings(existing: Finding[], raw: RawFinding[], language?: string): FindingDiff {
   const byKey = new Map<string, Finding>();
   for (const f of existing) byKey.set(`${f.check_type}:${f.fingerprint}`, f);
 
-  const diff: FindingDiff = { toInsert: [], toUpdate: [], toResolve: [], needsAi: [] };
+  const diff: FindingDiff = {
+    toInsert: [],
+    toUpdate: [],
+    toResolve: [],
+    newOrChanged: [],
+    needsAi: [],
+    needsTranslation: [],
+  };
   const seen = new Set<string>();
 
   for (const r of raw) {
@@ -52,7 +84,10 @@ export function diffFindings(existing: Finding[], raw: RawFinding[]): FindingDif
 
     if (!prev) {
       diff.toInsert.push(r);
-      if (r.severity !== "green") diff.needsAi.push(r);
+      if (r.severity !== "green") {
+        diff.newOrChanged.push(r);
+        diff.needsAi.push(r);
+      }
       continue;
     }
 
@@ -62,6 +97,7 @@ export function diffFindings(existing: Finding[], raw: RawFinding[]): FindingDif
 
     diff.toUpdate.push({
       id: prev.id,
+      fingerprint: r.fingerprint,
       state,
       severity: r.severity,
       title: r.title,
@@ -69,15 +105,19 @@ export function diffFindings(existing: Finding[], raw: RawFinding[]): FindingDif
       reopened,
     });
 
-    // A finding needs AI when it is new or changed — and also when it is
-    // unchanged but has no cached explanation. That second case is what makes
-    // a language switch work: setLanguage clears the cached text, and the next
-    // scan regenerates it. Without it the diff engine, which only looks at
-    // state transitions, would never notice the text was missing and the
-    // customer would read English forever.
-    const missingExplanation = !prev.ai_explanation;
-    if (r.severity !== "green" && (state !== "active" || missingExplanation)) {
+    if (r.severity === "green") continue; // healthy findings never cost anything
+
+    if (state !== "active") {
+      diff.newOrChanged.push(r);
       diff.needsAi.push(r);
+    } else if (!prev.ai_explanation) {
+      // Unchanged but never explained. Worth a text where the plan has AI;
+      // never worth an alert — nothing happened.
+      diff.needsAi.push(r);
+    } else if (language !== undefined && prev.ai_language !== language) {
+      // Explained, but in another language (or in one we never recorded).
+      diff.needsAi.push(r);
+      diff.needsTranslation.push(r);
     }
   }
 
@@ -97,6 +137,7 @@ export async function applyScanFindings(
   siteId: string,
   scanId: string,
   raw: RawFinding[],
+  language?: string,
 ): Promise<{ diff: FindingDiff; activeFindings: Finding[] }> {
   const client = db();
   const now = new Date().toISOString();
@@ -107,7 +148,7 @@ export async function applyScanFindings(
     .eq("site_id", siteId);
   if (loadErr) throw new Error(`findings load failed: ${loadErr.message}`);
 
-  const diff = diffFindings((existing ?? []) as Finding[], raw);
+  const diff = diffFindings((existing ?? []) as Finding[], raw, language);
 
   if (diff.toInsert.length > 0) {
     const rows = diff.toInsert.map((r) => ({
@@ -143,6 +184,7 @@ export async function applyScanFindings(
       patch.ai_title = null;
       patch.ai_explanation = null;
       patch.ai_remediation = null;
+      patch.ai_language = null;
     }
     const { error } = await client.from("findings").update(patch).eq("id", u.id);
     if (error) throw new Error(`findings update failed: ${error.message}`);

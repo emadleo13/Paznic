@@ -6,6 +6,9 @@ import { LanguageForm } from "./language-form";
 import { toLanguage } from "@/lib/i18n";
 
 export const dynamic = "force-dynamic";
+// The language switch (a server action on this page) translates the existing
+// report with the AI model inside the request; see setLanguage.
+export const maxDuration = 60;
 export const metadata = { title: "Your sites — Paznic" };
 
 type SiteRow = {

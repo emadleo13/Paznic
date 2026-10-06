@@ -58,7 +58,9 @@ export default async function VerifyPage({ params }: { params: { token: string }
 
       {view.expired ? (
         <p style={{ color: "#ffb4a8" }}>
-          Note: this verification link has expired. Please ask for a fresh link.
+          This verification link has expired. Open the site in your Paznic dashboard to renew it
+          — or ask whoever sent you this link for a new one. A DNS record or file you already
+          added keeps working.
         </p>
       ) : null}
 

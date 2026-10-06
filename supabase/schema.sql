@@ -60,14 +60,29 @@ create table if not exists accounts (
 alter table accounts add column if not exists email_undeliverable_at     timestamptz;
 alter table accounts add column if not exists email_undeliverable_reason text;  -- bounced | suppressed | complained
 
--- Auto-create the account row when a user signs up.
+-- When the report language last changed. A switch translates the existing
+-- report with the AI model; back-to-back switches inside a minute leave the
+-- translating to the next scan (app/dashboard/actions.ts setLanguage).
+alter table accounts add column if not exists language_updated_at timestamptz;
+
+-- Auto-create the account row when a user signs up. The report language comes
+-- from the signup form (auth metadata), because the welcome scan runs once,
+-- right after verification, and writes its report in the account's language.
+-- Only supported values are accepted; anything else falls back to English.
 create or replace function handle_new_user()
 returns trigger
 language plpgsql
 security definer set search_path = public
 as $$
 begin
-  insert into accounts (id, email) values (new.id, new.email)
+  insert into accounts (id, email, language)
+  values (
+    new.id,
+    new.email,
+    case when new.raw_user_meta_data->>'language' in ('en', 'ro')
+         then new.raw_user_meta_data->>'language'
+         else 'en' end
+  )
   on conflict (id) do nothing;
   return new;
 end;
@@ -149,6 +164,20 @@ create table if not exists findings (
 );
 
 create index if not exists findings_site_state_idx on findings (site_id, state, severity);
+
+-- Language the ai_* text is written in. A language switch translates texts
+-- whose language differs instead of deleting them (deleting lost the free
+-- plan's welcome report for good, since free scans add no new AI text).
+-- Rows explained before this column existed are backfilled with their
+-- account's language, which is what they were written in.
+alter table findings add column if not exists ai_language text;
+update findings f
+   set ai_language = a.language
+  from sites s
+  join accounts a on a.id = s.account_id
+ where f.site_id = s.id
+   and f.ai_explanation is not null
+   and f.ai_language is null;
 
 -- ── reports — periodic per-site report (Herald) ──────────────────────────────
 create table if not exists reports (
@@ -272,17 +301,52 @@ create policy "own reports" on reports
     exists (select 1 from sites s where s.id = site_id and s.account_id = auth.uid())
   );
 
+-- ── watchman — Paznic checking Paznic twice a week (lib/watchman.ts) ────────
+-- One row per part per run: the end-to-end customer path ("e2e") and the full
+-- report ("report"), which reads the latest e2e row and emails everything.
+create table if not exists watchman_runs (
+  id           uuid primary key default gen_random_uuid(),
+  kind         text not null,                          -- e2e | report
+  ok           boolean not null,
+  results      jsonb not null default '[]'::jsonb,
+  started_at   timestamptz not null,
+  finished_at  timestamptz not null default now()
+);
+create index if not exists watchman_runs_kind_idx on watchman_runs (kind, finished_at desc);
+alter table watchman_runs enable row level security;  -- no policies → service-role only
+
+-- The scheduler's own health, for the watchman. cron and net are not exposed
+-- through the API, so this reads them on the service role's behalf. Read-only;
+-- callable by the service role alone.
+create or replace function watchman_cron_health()
+returns jsonb
+language sql
+security definer
+set search_path = public
+as $$
+  select jsonb_build_object(
+    'jobs', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'name', j.jobname,
+        'schedule', j.schedule,
+        'active', j.active,
+        'last_run', (select max(r.start_time) from cron.job_run_details r where r.jobid = j.jobid),
+        'failed_3d', (select count(*) from cron.job_run_details r
+                       where r.jobid = j.jobid and r.status <> 'succeeded'
+                         and r.start_time > now() - interval '3 days')
+      ))
+      from cron.job j where j.jobname like 'paznic-%'
+    ), '[]'::jsonb),
+    'http_non_200_6h', (select count(*) from net._http_response
+                         where status_code is distinct from 200 and created > now() - interval '6 hours'),
+    'http_total_6h',   (select count(*) from net._http_response
+                         where created > now() - interval '6 hours')
+  );
+$$;
+revoke execute on function watchman_cron_health() from public, anon, authenticated;
+grant execute on function watchman_cron_health() to service_role;
+
 -- ════════════════════════════════════════════════════════════════════════════
--- pg_cron scheduling (run AFTER deploying the app; replace the placeholders).
--- Vercel Hobby can't run sub-daily cron, so Supabase calls the scanner instead.
--- Requires extensions: pg_cron, pg_net (Dashboard → Database → Extensions).
+-- pg_cron scheduling lives in supabase/cron.sql (run it AFTER deploying the
+-- app). Every tier ticks hourly; the app decides which sites are due.
 -- ════════════════════════════════════════════════════════════════════════════
--- select cron.schedule('paznic-weekly', '0 6 * * 1',  $$
---   select net.http_get(
---     url := 'https://<APP_URL>/api/agents/sentinel?tier=weekly',
---     headers := '{"Authorization": "Bearer <CRON_SECRET>"}'::jsonb,
---     timeout_milliseconds := 55000
---   );
--- $$);
--- select cron.schedule('paznic-daily', '0 5 * * *', $$ ...tier=daily...  $$);
--- select cron.schedule('paznic-hourly', '5 * * * *', $$ ...tier=hourly... $$);

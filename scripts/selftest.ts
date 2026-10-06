@@ -28,9 +28,10 @@ import { runChecks } from "../lib/checks";
 import { computeScore } from "../lib/scoring";
 import { sendEmail } from "../lib/notify";
 import { LEGAL } from "../lib/legal";
-import type { RawFinding, SecurityCheckType, Site } from "../lib/types";
+import { PUBLIC_CHECKS } from "../lib/plans";
+import type { RawFinding, Site } from "../lib/types";
 
-const CHECKS: SecurityCheckType[] = ["uptime", "ssl", "headers", "dns_email"];
+const CHECKS = PUBLIC_CHECKS;
 
 /** Domains we are entitled to scan on a schedule. See the header. */
 const TARGETS = (process.env.SELFTEST_TARGETS ?? "paznic.eu,emadai.dev,example.com")

@@ -12,6 +12,7 @@ import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
 import { completeChain, INCOMPLETE_CHAIN_ERRORS } from "./aia";
+import { UA } from "../bot";
 
 // Node's Happy-Eyeballs default gives each address family only 250ms to
 // connect; on hosts with unroutable IPv6 (WSL2, some containers) that turns
@@ -51,9 +52,6 @@ export const ERR_SLOW_NO_RESPONSE = "SLOW_NO_RESPONSE";
 
 /** How a timeout is reported once we know the server is not merely slow. */
 const timeoutError = (ms: number) => `timeout after ${ms}ms`;
-
-const UA =
-  "Mozilla/5.0 (compatible; PaznicBot/0.1; +https://paznic.app/bot) website-health-check";
 
 /**
  * @param timeoutMs deadline for this probe. Callers confirming a borderline

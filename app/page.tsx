@@ -124,7 +124,7 @@ export default function HomePage() {
         <section style={{ marginTop: 64 }}>
           <h2 style={{ fontSize: 24, textAlign: "center", margin: "0 0 8px" }}>What Paznic watches</h2>
           <p style={{ textAlign: "center", color: colors.muted, margin: "0 0 26px" }}>
-            Five checks, run continuously, on every site you add.
+            Five checks, run continuously. The free plan includes the first four.
           </p>
           <div
             style={{

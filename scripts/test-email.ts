@@ -62,6 +62,7 @@ function finding(over: Partial<Finding>): Finding {
     ai_title: null,
     ai_explanation: null,
     ai_remediation: null,
+    ai_language: null,
     first_seen_at: now,
     last_seen_at: now,
     resolved_at: null,

@@ -8,8 +8,14 @@
  * Claude call, AI-enabled plans only) and the Herald emails an alert when
  * something urgent changed. Both are guarded: their failure never fails a scan.
  *
- * Cost/limit guards: due-site LIMIT per invocation (60s function budget) and
- * concurrency batching, per roadmap risk #6.
+ * Cost/limit guards: due-site LIMIT per invocation (60s function budget),
+ * concurrency batching, and a time budget, per roadmap risk #6.
+ *
+ * Capacity comes from cadence, not from the limit: every tier's cron job runs
+ * HOURLY (supabase/cron.sql), and STALE_MS decides which sites are due. When
+ * the weekly tier ran once a week with a 10-site limit, site #11 onwards was
+ * only reached every second week or later — exactly where the free plan, the
+ * one people try first, would have outgrown it.
  */
 
 import { db } from "../supabase";
@@ -20,18 +26,32 @@ import { toLanguage, type Language } from "../i18n";
 import { runChecks } from "../checks";
 import { applyScanFindings } from "../findings";
 import { computeScore } from "../scoring";
-import { explainFindings, persistExplanations, type Explanation } from "./diagnostician";
+import {
+  clearExplanations,
+  explainFindings,
+  persistExplanations,
+  type Explanation,
+} from "./diagnostician";
 import { sendAlertIfNeeded } from "./herald";
 
-const MAX_SITES_PER_RUN = 10;
+export const MAX_SITES_PER_RUN = 10;
 const CONCURRENCY = 3;
+/** Stop starting new batches after this much of the 60s function budget. A
+ *  batch takes 3-5s typically and ~35s at worst (slow site + AI call). */
+const RUN_BUDGET_MS = 25_000;
+/** A scan still "running" after this long was killed with its function. */
+const STUCK_AFTER_MS = 10 * 60 * 1000;
 
-/** How stale last_scan_at must be before a site is due again (slightly under
- *  the nominal interval so cron jitter can't skip a cycle). */
-const STALE_MS: Record<ScanFrequency, number> = {
+/**
+ * How stale last_scan_at must be before a site is due again. Every tier's cron
+ * ticks hourly, so a site is scanned at the first tick after this — i.e. once
+ * per interval, give or take the hour (the margin keeps cron jitter from
+ * skipping a cycle).
+ */
+export const STALE_MS: Record<ScanFrequency, number> = {
   hourly: 55 * 60 * 1000,
-  daily: 20 * 60 * 60 * 1000,
-  weekly: 6 * 24 * 60 * 60 * 1000,
+  daily: 23 * 60 * 60 * 1000,
+  weekly: (7 * 24 - 1) * 60 * 60 * 1000,
 };
 
 type SiteWithPlan = Site & {
@@ -70,12 +90,30 @@ export async function selectDueSites(tier: ScanFrequency): Promise<SiteWithPlan[
 }
 
 export interface ScanOptions {
-  /** Run the AI layer even when the plan says no — used ONCE for a site's
-   *  first scan so a free-tier customer sees the plain-language value
-   *  immediately instead of a bare list of technical findings. */
+  /** Run the AI layer even when the plan says no. Normally unnecessary: a
+   *  plan without AI still gets its welcome explanation (see scanSite). */
   forceAi?: boolean;
   /** Language for the AI explanations and the alert email. */
   language?: Language;
+  /** Epoch ms by which the caller's function must be done. The AI call gets
+   *  only the time left before it, and is skipped (retried next scan) when
+   *  there is too little — a scan that outlives its function stays "running". */
+  deadline?: number;
+}
+
+/** Below this, an AI call would not finish in time; it waits for the next scan. */
+const MIN_AI_MS = 6_000;
+
+/** Whether this site has ever had a plain-language explanation. */
+async function hasExplanations(siteId: string): Promise<boolean> {
+  const { count, error } = await db()
+    .from("findings")
+    .select("id", { count: "exact", head: true })
+    .eq("site_id", siteId)
+    .not("ai_explanation", "is", null);
+  // On a failed lookup, assume yes: the cost of a missed welcome text is
+  // smaller than paying for AI on every scan of a plan without it.
+  return error ? true : (count ?? 0) > 0;
 }
 
 export async function scanSite(
@@ -99,27 +137,61 @@ export async function scanSite(
     scanId = scan.id as string;
 
     const raw = await runChecks(site, checks);
-    const { diff, activeFindings } = await applyScanFindings(site.id, scanId, raw);
+    const language = options.language ?? toLanguage(undefined);
+    const { diff, activeFindings } = await applyScanFindings(site.id, scanId, raw, language);
     const score = computeScore(activeFindings);
 
-    // Diagnostician: ONE batched Claude call, only for new/changed findings on
-    // AI-enabled plans — the diff gate is the cost control.
+    // Diagnostician: ONE batched call per scan — the diff gate is the cost
+    // control. New texts only where the plan includes AI; translating text the
+    // customer already has runs on every plan, or a language switch on the
+    // free plan would lose it for good.
+    //
+    // The welcome explanation: a plan without AI still gets its site's first
+    // problems explained once — the "here is what Paznic does for you" moment.
+    // It counts as done only when a text actually exists, so a first attempt
+    // that timed out or failed is retried by the next scan instead of being
+    // the only one ever made.
     let explanations: Explanation[] = [];
-    const language = options.language ?? toLanguage(undefined);
-    const aiEnabled = options.forceAi === true || PLANS[plan].aiExplanations;
-    if (aiEnabled && diff.needsAi.length > 0) {
-      explanations = await explainFindings(site, diff.needsAi, language);
-      if (explanations.length > 0) await persistExplanations(site.id, explanations);
+    const welcome =
+      !PLANS[plan].aiExplanations && diff.needsAi.length > 0 && !(await hasExplanations(site.id));
+    const aiForPlan = options.forceAi === true || PLANS[plan].aiExplanations || welcome;
+    const toExplain = aiForPlan ? diff.needsAi : diff.needsTranslation;
+    const timeLeft = options.deadline ? options.deadline - Date.now() : Infinity;
+    if (toExplain.length > 0 && timeLeft >= MIN_AI_MS) {
+      explanations = await explainFindings(site, toExplain, language, {
+        timeoutMs: Number.isFinite(timeLeft) ? timeLeft : undefined,
+      });
+      if (explanations.length > 0) await persistExplanations(site.id, explanations, language);
+    } else if (toExplain.length > 0) {
+      log.warn("skipping AI explanation: not enough time left in this function", {
+        site: site.domain,
+        left_ms: timeLeft,
+      });
     }
 
-    // Herald: alert email only when something urgent changed.
+    // A finding that changed but got no fresh text keeps none: the old text
+    // describes the previous state (see clearExplanations).
+    const explained = new Set(explanations.map((e) => e.fingerprint));
+    const changedFingerprints = new Set(
+      diff.toUpdate.filter((u) => u.state === "changed" && !explained.has(u.fingerprint)).map((u) => u.fingerprint),
+    );
+    const stale = activeFindings.filter((f) => changedFingerprints.has(f.fingerprint) && f.ai_explanation);
+    if (stale.length > 0) {
+      await clearExplanations(site.id, stale.map((f) => f.fingerprint));
+      for (const f of stale) {
+        f.ai_title = f.ai_explanation = f.ai_remediation = f.ai_language = null;
+      }
+    }
+
+    // Herald: alert email only when something urgent is NEW — never for a
+    // finding that merely still lacks a text or is being translated.
     await sendAlertIfNeeded({
       site,
       accountEmail,
       scanId,
       score,
       previousScore: site.security_score,
-      newOrChanged: diff.needsAi,
+      newOrChanged: diff.newOrChanged,
       activeFindings,
       explanations: new Map(explanations.map((e) => [e.fingerprint, e])),
       language,
@@ -132,6 +204,7 @@ export async function scanSite(
       changed: diff.toUpdate.filter((u) => u.state === "changed").length,
       resolved: diff.toResolve.length,
       needs_ai: diff.needsAi.length,
+      explained: explanations.length,
     };
 
     await client
@@ -150,7 +223,7 @@ export async function scanSite(
       status: "completed",
       score,
       findings: raw.length,
-      new_or_changed: diff.needsAi.length,
+      new_or_changed: diff.newOrChanged.length,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -174,17 +247,57 @@ export async function scanSite(
   }
 }
 
+/**
+ * Mark scans whose function was killed mid-run (Vercel's 60s limit, a deploy)
+ * as failed. Left alone they read as "running" forever — in the dashboard's
+ * history and in every health count. Never throws.
+ */
+export async function failStuckScans(): Promise<number> {
+  const cutoff = new Date(Date.now() - STUCK_AFTER_MS).toISOString();
+  const { data, error } = await db()
+    .from("scans")
+    .update({
+      status: "failed",
+      summary: { error: "the scan was stopped before it finished (function time limit)" },
+      finished_at: new Date().toISOString(),
+    })
+    .eq("status", "running")
+    .lt("started_at", cutoff)
+    .select("id");
+  if (error) {
+    log.warn("failStuckScans failed", { error: error.message });
+    return 0;
+  }
+  if (data && data.length > 0) log.warn("marked stuck scans as failed", { count: data.length });
+  return data?.length ?? 0;
+}
+
+/** Time a whole cron invocation may use; Vercel stops it at 60s. */
+const FUNCTION_BUDGET_MS = 55_000;
+
 export async function runSentinel(tier: ScanFrequency): Promise<ScanOutcome[]> {
+  const started = Date.now();
+  const deadline = started + FUNCTION_BUDGET_MS;
+  await failStuckScans();
   const due = await selectDueSites(tier);
   log.info("sentinel run", { tier, due: due.length });
 
   const outcomes: ScanOutcome[] = [];
   for (let i = 0; i < due.length; i += CONCURRENCY) {
+    // Sites not reached stay due and are first in line at the next hourly tick.
+    if (Date.now() - started > RUN_BUDGET_MS) {
+      log.warn("sentinel run budget spent; remaining sites wait for the next tick", {
+        tier,
+        remaining: due.length - i,
+      });
+      break;
+    }
     const batch = due.slice(i, i + CONCURRENCY);
     const results = await Promise.all(
       batch.map((s) =>
         scanSite(s, s.accounts?.plan ?? "free", "cron", s.accounts?.email ?? null, {
           language: toLanguage(s.accounts?.language),
+          deadline,
         }),
       ),
     );
@@ -215,7 +328,7 @@ export type OnDemandResult =
  */
 export async function scanSiteOnDemand(
   siteId: string,
-  opts: { ignoreCooldown?: boolean } = {},
+  opts: { ignoreCooldown?: boolean; deadline?: number } = {},
 ): Promise<OnDemandResult> {
   const client = db();
 
@@ -234,8 +347,8 @@ export async function scanSiteOnDemand(
     return { ok: false, reason: "This site is paused. Resume it to run scans." };
   }
 
-  // A site with no completed scan yet gets the AI explanations regardless of
-  // plan — the one-time "here is what we actually do for you" moment.
+  // A site with no completed scan yet skips the cooldown. (Its welcome
+  // explanation is decided in scanSite, for every plan and trigger.)
   const { count: completedScans } = await client
     .from("scans")
     .select("id", { count: "exact", head: true })
@@ -259,7 +372,7 @@ export async function scanSiteOnDemand(
     site.accounts?.plan ?? "free",
     "manual",
     site.accounts?.email ?? null,
-    { forceAi: firstScan, language: toLanguage(site.accounts?.language) },
+    { language: toLanguage(site.accounts?.language), deadline: opts.deadline },
   );
 
   return { ok: true, outcome, firstScan };

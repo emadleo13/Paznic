@@ -20,6 +20,9 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 export async function POST(req: Request): Promise<Response> {
+  // Verification can take a while (DNS, then the file); the welcome scan's AI
+  // call only gets what is left of the 60s function budget.
+  const deadline = Date.now() + 55_000;
   let body: { token?: string };
   try {
     body = await req.json();
@@ -38,7 +41,7 @@ export async function POST(req: Request): Promise<Response> {
   let firstScan: { score: number | null; findings: number } | null = null;
   if (result.method !== "already" && result.site_id) {
     try {
-      const scan = await scanSiteOnDemand(result.site_id);
+      const scan = await scanSiteOnDemand(result.site_id, { deadline });
       if (scan.ok && scan.outcome.status === "completed") {
         firstScan = { score: scan.outcome.score, findings: scan.outcome.findings };
       }

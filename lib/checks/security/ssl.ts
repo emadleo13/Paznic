@@ -23,6 +23,8 @@ export interface CertInfo {
   daysToExpiry: number | null;
   /** Hostname covered by CN/SAN? */
   hostnameMatch: boolean;
+  /** The DNS names the certificate was issued for (its SAN list). */
+  altNames: string[];
   /** The server sent an incomplete chain that was finished from the certificate's
    *  AIA URL, as browsers do — trusted, but not by every client. */
   chainCompleted: boolean;
@@ -57,6 +59,7 @@ export const fetchCertificate: CertFetcher = (host, port = 443) =>
         validTo: null,
         daysToExpiry: null,
         hostnameMatch: false,
+        altNames: [],
         chainCompleted: false,
         error,
       });
@@ -103,6 +106,7 @@ export const fetchCertificate: CertFetcher = (host, port = 443) =>
           validTo: cert.valid_to ?? null,
           daysToExpiry,
           hostnameMatch,
+          altNames: dnsNames(cert.subjectaltname),
           chainCompleted: false,
           error: null,
         };
@@ -131,6 +135,16 @@ export const fetchCertificate: CertFetcher = (host, port = 443) =>
 function firstString(v: string | string[] | undefined): string | null {
   if (Array.isArray(v)) return v[0] ?? null;
   return v ?? null;
+}
+
+/** "DNS:a.ro, DNS:www.a.ro, IP Address:1.2.3.4" → ["a.ro", "www.a.ro"] */
+export function dnsNames(subjectAltName: string | undefined): string[] {
+  if (!subjectAltName) return [];
+  return subjectAltName
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.startsWith("DNS:"))
+    .map((part) => part.slice(4));
 }
 
 export async function runSsl(
@@ -162,6 +176,34 @@ export async function runSsl(
     days_to_expiry: cert.daysToExpiry,
   };
 
+  // A certificate issued for another name is not this domain's certificate at
+  // all — usually it is the hosting server's own default one, because nothing
+  // was installed for the domain. Its expiry and its trust chain describe
+  // somebody else's certificate, so this one finding is the whole story.
+  //
+  // It used to be reported three ways at once: this finding, "Certificate is
+  // not trusted (ERR_TLS_CERT_ALTNAME_INVALID)" with advice about self-signed
+  // certificates, and the uptime TLS finding — scoring 25 for a single problem
+  // while an expired certificate scored 50. Uptime still reports its half
+  // (visitors cannot load the site); the ssl side reports the cause once.
+  if (!cert.hostnameMatch) {
+    return [
+      {
+        check_type: "ssl",
+        fingerprint: "ssl:hostname_mismatch",
+        severity: "red",
+        title: `Certificate does not cover ${site.domain}`,
+        evidence: { ...evidence, hostname_match: false, certificate_names: cert.altNames },
+        remediation:
+          `The server answers ${site.domain} with a certificate issued for a different name — ` +
+          "usually the hosting provider's own server name, which means no certificate was installed for your domain. " +
+          "Visitors see a full-page security warning instead of your site. " +
+          `Ask your hosting provider to install a certificate covering ${site.domain} ` +
+          "(most hosts offer free Let's Encrypt certificates in the control panel).",
+      },
+    ];
+  }
+
   if (cert.daysToExpiry !== null && cert.daysToExpiry < 0) {
     findings.push({
       check_type: "ssl",
@@ -182,18 +224,6 @@ export async function runSsl(
       evidence,
       remediation:
         "Renew the certificate before it expires. If renewal is meant to be automatic, verify the automation is still working.",
-    });
-  }
-
-  if (!cert.hostnameMatch) {
-    findings.push({
-      check_type: "ssl",
-      fingerprint: "ssl:hostname_mismatch",
-      severity: "red",
-      title: `Certificate does not cover ${site.domain}`,
-      evidence: { ...evidence, hostname_match: false },
-      remediation:
-        "The installed certificate was issued for a different domain. Reissue it for this domain (including/excluding www as needed).",
     });
   }
 

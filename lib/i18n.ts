@@ -36,6 +36,27 @@ export function toLanguage(value: unknown): Language {
   return isLanguage(value) ? value : DEFAULT_LANGUAGE;
 }
 
+/**
+ * The supported language a browser prefers most, from its Accept-Language
+ * header ("ro-RO,ro;q=0.9,en-US;q=0.8" → "ro"). Used to pre-select the report
+ * language at signup, so a Romanian visitor's first report is not written in
+ * English — the welcome scan runs once, in whatever the account says.
+ */
+export function languageFromAcceptLanguage(header: string | null | undefined): Language {
+  if (!header) return DEFAULT_LANGUAGE;
+  const ranked = header
+    .split(",")
+    .map((part, index) => {
+      const [tag, ...params] = part.trim().split(";");
+      const q = params.map((p) => p.trim()).find((p) => p.startsWith("q="));
+      const weight = q ? Number(q.slice(2)) : 1;
+      return { primary: tag.trim().toLowerCase().split("-")[0], weight: Number.isFinite(weight) ? weight : 0, index };
+    })
+    .filter((entry) => entry.primary && entry.weight > 0)
+    .sort((a, b) => b.weight - a.weight || a.index - b.index);
+  return ranked.map((entry) => entry.primary).find(isLanguage) ?? DEFAULT_LANGUAGE;
+}
+
 /** The name the AI model is told to write in. */
 export function languageName(code: Language): string {
   return LANGUAGES.find((l) => l.code === code)?.label ?? "English";
@@ -147,8 +168,10 @@ const enPublic: PublicStrings = {
   },
   withheld:
     "We're not showing what the issues are on a public page — that would hand the same map to anyone. Prove the domain is yours and you get each one explained in plain language, with the steps to fix it.",
+  // Must stay true on the free plan: it runs exactly these four checks, and
+  // Herald emails only when something important breaks, not on every change.
   allClean:
-    "These four checks are clean. Add the site to watch it continuously, and to run the checks this quick look leaves out.",
+    "These four checks are clean. Add the site and Paznic keeps checking it — if something important breaks, you get an email.",
   cta: "See the full report — free",
   howHeading: "How was this checked?",
   howBody:
@@ -186,7 +209,7 @@ const roPublic: PublicStrings = {
   withheld:
     "Nu arătăm public care sunt problemele — ar însemna să dăm aceeași hartă oricui. Dovediți că domeniul vă aparține și primiți fiecare problemă explicată pe înțelesul tuturor, cu pașii de rezolvare.",
   allClean:
-    "Aceste patru verificări sunt curate. Adăugați site-ul ca să fie supravegheat continuu și ca să rulăm și verificările pe care această privire rapidă le omite.",
+    "Aceste patru verificări sunt curate. Adăugați site-ul și Paznic îl verifică în continuare — dacă se strică ceva important, primiți un email.",
   cta: "Vezi raportul complet — gratuit",
   howHeading: "Cum a fost verificat?",
   howBody:

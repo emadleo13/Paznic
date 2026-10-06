@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { MarketingShell } from "../../_components/marketing-shell";
-import { ScanResultCard, type ScanResult } from "../../_components/scan-result";
+import { ScanResultCard, signupHref, type ScanResult } from "../../_components/scan-result";
 import { BuiltBy } from "../../_components/built-by";
 import { db } from "@/lib/supabase";
 import { recordShareView } from "@/lib/share-views";
@@ -90,7 +90,7 @@ export default async function SharedScanPage({
           <p style={{ margin: "0 0 10px" }}>{s.howBody}</p>
           <p style={{ margin: 0 }}>
             {s.howPrivacy}{" "}
-            <Link href="/signup" style={{ color: colors.accent }}>
+            <Link href={signupHref(language)} style={{ color: colors.accent }}>
               {s.createAccount}
             </Link>
             .

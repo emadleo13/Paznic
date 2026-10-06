@@ -19,7 +19,28 @@ import { claude, MODEL } from "./anthropic";
 import { env } from "./env";
 import { log } from "./logger";
 
-const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+/**
+ * Hard ceiling on one model call. Every caller runs inside a Vercel function
+ * with a 60s budget that also has to cover the checks themselves — most
+ * visibly the welcome scan behind "Verify now". Without a ceiling, a free
+ * OpenRouter model stuck in a queue (or the Anthropic SDK's own 10-minute
+ * default) outlived the function: the customer saw "Network error" at the
+ * moment they verified, and the scan row stayed "running" forever. The
+ * Diagnostician treats a timeout like any other failure — the scan finishes
+ * with the static fix text, and the next scan retries the explanation.
+ */
+export const AI_TIMEOUT_MS = 25_000;
+
+export interface CompleteOptions {
+  /** Overrides AI_TIMEOUT_MS — for callers with less time left. */
+  timeoutMs?: number;
+}
+
+/** A caller may ask for less time than AI_TIMEOUT_MS, never for more. */
+export function effectiveTimeout(options: CompleteOptions = {}): number {
+  const asked = options.timeoutMs ?? AI_TIMEOUT_MS;
+  return Math.max(1, Math.min(Number.isFinite(asked) ? asked : AI_TIMEOUT_MS, AI_TIMEOUT_MS));
+}
 
 export type Provider = "openrouter" | "anthropic";
 
@@ -49,48 +70,75 @@ export function resolveProvider(): Provider {
   return hasOpenrouter ? "openrouter" : "anthropic";
 }
 
-async function completeOpenrouter(prompt: string, maxTokens: number): Promise<CompletionResult> {
+async function completeOpenrouter(
+  prompt: string,
+  maxTokens: number,
+  timeoutMs: number,
+): Promise<CompletionResult> {
   const model = env.ai.openrouterModel;
-  const res = await fetch(OPENROUTER_URL, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${env.ai.openrouterApiKey}`,
-      "content-type": "application/json",
-      "x-title": "Paznic",
-    },
-    body: JSON.stringify({
-      model,
-      max_tokens: maxTokens,
-      messages: [{ role: "user", content: prompt }],
-    }),
-  });
+  // The signal covers reading the body too, not just the headers: a stream
+  // that stalls halfway is as fatal to the function budget as no answer.
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    const res = await fetch(`${env.ai.openrouterBaseUrl}/chat/completions`, {
+      method: "POST",
+      signal,
+      headers: {
+        authorization: `Bearer ${env.ai.openrouterApiKey}`,
+        "content-type": "application/json",
+        "x-title": "Paznic",
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: maxTokens,
+        messages: [{ role: "user", content: prompt }],
+      }),
+    });
 
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`openrouter ${res.status}: ${body.slice(0, 300)}`);
+    if (!res.ok) {
+      const body = await res.text();
+      throw new Error(`openrouter ${res.status}: ${body.slice(0, 300)}`);
+    }
+
+    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    const text = data.choices?.[0]?.message?.content ?? "";
+    if (!text) throw new Error("openrouter returned an empty completion");
+
+    return { text, provider: "openrouter", model };
+  } catch (err) {
+    if (signal.aborted) throw new Error(`openrouter timed out after ${timeoutMs}ms`);
+    throw err;
   }
-
-  const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-  const text = data.choices?.[0]?.message?.content ?? "";
-  if (!text) throw new Error("openrouter returned an empty completion");
-
-  return { text, provider: "openrouter", model };
 }
 
-async function completeAnthropic(prompt: string, maxTokens: number): Promise<CompletionResult> {
-  const res = await claude().messages.create({
-    model: MODEL,
-    max_tokens: maxTokens,
-    messages: [{ role: "user", content: prompt }],
-  });
+async function completeAnthropic(
+  prompt: string,
+  maxTokens: number,
+  timeoutMs: number,
+): Promise<CompletionResult> {
+  const res = await claude().messages.create(
+    {
+      model: MODEL,
+      max_tokens: maxTokens,
+      messages: [{ role: "user", content: prompt }],
+    },
+    // No retries: a retry after a timeout would double the time spent, and the
+    // next scan retries anyway.
+    { timeout: timeoutMs, maxRetries: 0 },
+  );
   const text = res.content.map((b) => (b.type === "text" ? b.text : "")).join("");
   return { text, provider: "anthropic", model: MODEL };
 }
 
-export async function complete(prompt: string, maxTokens: number): Promise<CompletionResult> {
+export async function complete(
+  prompt: string,
+  maxTokens: number,
+  options: CompleteOptions = {},
+): Promise<CompletionResult> {
+  const timeoutMs = effectiveTimeout(options);
   return resolveProvider() === "openrouter"
-    ? completeOpenrouter(prompt, maxTokens)
-    : completeAnthropic(prompt, maxTokens);
+    ? completeOpenrouter(prompt, maxTokens, timeoutMs)
+    : completeAnthropic(prompt, maxTokens, timeoutMs);
 }
 
 export function logProviderChoice(): void {
