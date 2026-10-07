@@ -11,6 +11,7 @@
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { env } from "./env";
+import { noStoreFetch } from "./no-store-fetch";
 
 type DbClient = SupabaseClient<any, any, any>;
 
@@ -21,7 +22,8 @@ export function db(): DbClient {
   cached = createClient(env.supabaseUrl, env.supabaseServiceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
     db: { schema: env.dbSchema },
-    global: { headers: { "x-paznic": "scanner" } },
+    // Never served from Next's fetch cache — see lib/no-store-fetch.ts.
+    global: { headers: { "x-paznic": "scanner" }, fetch: noStoreFetch },
   });
   return cached;
 }

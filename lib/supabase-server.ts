@@ -9,6 +9,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import type { User } from "@supabase/supabase-js";
+import { noStoreFetch } from "./no-store-fetch";
 
 function publicEnv(): { url: string; anon: string } {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -25,6 +26,8 @@ export function supabaseServer() {
   const { url, anon } = publicEnv();
   const cookieStore = cookies();
   return createServerClient(url, anon, {
+    // Never served from Next's fetch cache — see lib/no-store-fetch.ts.
+    global: { fetch: noStoreFetch },
     cookies: {
       getAll() {
         return cookieStore.getAll();

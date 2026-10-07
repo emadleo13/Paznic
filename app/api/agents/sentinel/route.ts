@@ -12,6 +12,9 @@ import type { ScanFrequency } from "@/lib/plans";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// This route exports only GET, and Next.js 14 caches fetch() in such routes
+// even when force-dynamic — stale database reads. See lib/no-store-fetch.ts.
+export const fetchCache = "force-no-store";
 export const maxDuration = 60;
 
 const TIERS: ScanFrequency[] = ["weekly", "daily", "hourly"];

@@ -14,6 +14,9 @@ import { Resolver } from "node:dns/promises";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// This route exports only GET, and Next.js 14 caches fetch() in such routes
+// even when force-dynamic — stale database reads. See lib/no-store-fetch.ts.
+export const fetchCache = "force-no-store";
 
 export async function GET(req: Request): Promise<Response> {
   if (!isAuthorized(req)) return unauthorized();

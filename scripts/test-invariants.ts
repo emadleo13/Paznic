@@ -101,6 +101,53 @@ async function main() {
     );
   }
 
+  console.log("\ndatabase reads are never served from Next's fetch cache");
+  {
+    // Next.js 14 caches fetch() in GET-only route handlers even with
+    // force-dynamic. The watchman's first production run read a just-inserted
+    // site back as missing because of it.
+    process.env.SUPABASE_URL = "http://127.0.0.1:9";
+    process.env.SUPABASE_SERVICE_KEY = "test-key";
+    const seen: Array<{ url: string; cache: string | undefined }> = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({ url: String(input), cache: init?.cache });
+      return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    try {
+      const { db } = await import("../lib/supabase");
+      await db().from("sites").select("id").eq("account_id", "x");
+      await db().from("sites").select("id", { count: "exact", head: true }).eq("account_id", "x");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    check("service-role reads went through fetch", seen.length, 2);
+    check("…every one with cache: no-store", seen.map((s) => s.cache), ["no-store", "no-store"]);
+    check(
+      "the customer-session client uses the same fetch",
+      readFileSync("lib/supabase-server.ts", "utf8").includes("fetch: noStoreFetch"),
+      true,
+    );
+
+    const { readdirSync, statSync } = await import("node:fs");
+    const routes: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        const path = `${dir}/${name}`;
+        if (statSync(path).isDirectory()) walk(path);
+        else if (name === "route.ts") routes.push(path);
+      }
+    };
+    walk("app");
+    for (const route of routes.sort()) {
+      const src = readFileSync(route, "utf8");
+      const methods = [...src.matchAll(/export async function (GET|POST|PUT|PATCH|DELETE)\b/g)].map((m) => m[1]);
+      if (methods.length === 1 && methods[0] === "GET") {
+        check(`${route} (GET only) switches fetch caching off`, /export const fetchCache = "force-no-store"/.test(src), true);
+      }
+    }
+  }
+
   console.log("\nan expired code is renewed, never a dead end (bug 2)");
   {
     const now = Date.now();
