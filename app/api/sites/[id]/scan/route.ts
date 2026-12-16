@@ -21,10 +21,11 @@ export const maxDuration = 60;
 
 export async function POST(
   _req: Request,
-  { params }: { params: { id: string } },
+  { params }: { params: Promise<{ id: string }> },
 ): Promise<Response> {
+  const { id } = await params;
   const deadline = Date.now() + 55_000; // the 60s function budget, with headroom
-  const supabase = supabaseServer();
+  const supabase = await supabaseServer();
 
   const {
     data: { user },
@@ -37,13 +38,13 @@ export async function POST(
   const { data: site } = await supabase
     .from("sites")
     .select("id")
-    .eq("id", params.id)
+    .eq("id", id)
     .maybeSingle();
   if (!site) {
     return Response.json({ ok: false, reason: "Site not found." }, { status: 404 });
   }
 
-  const result = await scanSiteOnDemand(params.id, { deadline });
+  const result = await scanSiteOnDemand(id, { deadline });
 
   if (!result.ok) {
     // 429 for the cooldown, 403 for the verification/paused gates.

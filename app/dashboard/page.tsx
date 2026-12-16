@@ -38,7 +38,7 @@ function timeAgo(iso: string | null): string {
 }
 
 export default async function DashboardPage() {
-  const supabase = supabaseServer();
+  const supabase = await supabaseServer();
   const { data } = await supabase
     .from("sites")
     .select("id, domain, verified, security_score, last_scan_at, status")

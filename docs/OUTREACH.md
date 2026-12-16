@@ -1,7 +1,11 @@
 # Outreach — finding the first customers
 
-Everything here assumes the product is already useful, which it now is. The
-binding constraint is that nobody knows it exists.
+**Readiness update, 14 November 2026:** both public hostnames currently return
+`402 DEPLOYMENT_DISABLED`. Restore service and complete the checks in
+[the readiness review](READINESS-2026-11-14.md) before sending demo links.
+The selected first market is now **website design and maintenance agencies**;
+use [the agency pilot](AGENCY-PILOT.md) for the current offer. The small-business
+examples below are background material, not an active campaign.
 
 ---
 
@@ -21,9 +25,10 @@ annoying someone:
    they learn anything else, and customer alerts will start landing in spam.
    You will not get a notification when that happens.
 
-**So:** outreach goes out from **`emadai.dev`** — the consultancy domain — from
-a real mailbox, typed by hand, 10–20 messages a day, growing slowly. `paznic.eu`
-and Resend mail only people who signed up.
+For recipients who have requested a conversation, personal follow-up can come
+from **`emadai.dev`** — the consultancy domain — from a real mailbox. Sending
+by hand or at low volume does not replace the permission rules below.
+`paznic.eu` and Resend remain reserved for opted-in product communications.
 
 A brand-new throwaway domain was the other option and is the worse one: no
 sending history is the classic spam signature, and there is nothing behind it a
@@ -52,22 +57,24 @@ campaign.
 
 ### Legal basis (EU / Romania)
 
-B2B cold email is lawful in the EU under **legitimate interest** (GDPR Art.
-6(1)(f)) — no prior consent required — provided you can show a real business
-reason, process the minimum data, and honour objections. Conditions to actually
-meet:
+GDPR legitimate interest is not a blanket permission to send marketing email.
+Romania's Law 506/2004, Article 12, sets separate rules: paragraph (1) addresses
+prior express consent for commercial electronic communications; paragraph (2)
+contains a limited existing-customer exception; paragraph (4) also applies the
+relevant rules to legal-person subscribers. A public `contact@` address, B2B
+recipient, personalised wording or small volume does not itself establish
+permission.
 
-- Write to **role addresses** (`contact@`, `office@`, `info@`), not to a named
-  person's inbox, wherever possible.
-- Say **who you are** and **where you got the address**.
-- Give a **one-line opt-out** and honour it immediately and permanently.
-- Include a **postal address**.
-- Keep a short written **Legitimate Interest Assessment** — a paragraph on why
-  this contact is proportionate. It costs ten minutes and is the thing a
-  regulator asks for.
+Sources: [official legislative portal](https://legislatie.just.ro/Public/DetaliiDocument/257056)
+and [government-published consolidated text through May 2019](https://bt.prefectura.mai.gov.ro/wp-content/uploads/sites/25/2021/03/Legea-506-2004.pdf).
+Check the current applicable rules before relying on any exception.
 
-Each member state implemented ePrivacy differently. Have a Romanian specialist
-confirm the local position once, before volume.
+For this pilot, use requested demos, introductions and opted-in follow-up.
+Record the source and scope of permission, identify the sender accurately,
+provide a working reply/opt-out address, and honour objections. An existing
+relationship alone does not establish that the existing-customer exception
+applies. Obtain a Romanian specialist's assessment before starting unsolicited
+commercial email; a GDPR assessment alone does not settle the sending rules.
 
 ---
 
@@ -206,9 +213,11 @@ Check the spam folder before concluding that nobody replied.
 
 ---
 
-## 3. Cold email template (Romanian)
+## 3. Requested follow-up template (Romanian)
 
-> Have a native speaker read this once before you send it at volume.
+> Use only after the recipient requests information and approves the domain
+> check. Have a native speaker review it. For agencies, use the current pilot
+> offer in AGENCY-PILOT.md instead of this historical small-business example.
 
 **Subject:** use the headline from the scan, verbatim and factual. For example:
 `{domain} — certificatul SSL expiră în 6 zile`
@@ -223,7 +232,8 @@ Mă numesc Emad. Construiesc Paznic, un serviciu care verifică site-urile
 firmelor mici din România și explică problemele de securitate pe înțelesul
 tuturor.
 
-Am verificat {domain} din exterior — exact cum face browserul oricărui
+În urma discuției noastre și cu acordul dumneavoastră, am verificat {domain}
+din exterior — exact cum face browserul oricărui
 vizitator. Nu am accesat nimic, nu am modificat nimic și nu am nevoie de nicio
 parolă. Am găsit:
 

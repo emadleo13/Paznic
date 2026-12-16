@@ -30,7 +30,12 @@ export async function removeSite(siteId: string): Promise<RemoveSiteState> {
 
   // Ownership is proved through RLS (the user's own client sees only their
   // sites), and the delete itself is scoped to their account id as well.
-  const { data: owned } = await supabaseServer().from("sites").select("id").eq("id", siteId).maybeSingle();
+  const supabase = await supabaseServer();
+  const { data: owned } = await supabase
+    .from("sites")
+    .select("id")
+    .eq("id", siteId)
+    .maybeSingle();
   if (!owned) return { error: "Site not found." };
 
   const result = await removeSiteForAccount(user.id, siteId);

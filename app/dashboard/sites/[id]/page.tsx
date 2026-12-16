@@ -76,14 +76,19 @@ function FindingCard({ f }: { f: Finding }) {
   );
 }
 
-export default async function SiteDetailPage({ params }: { params: { id: string } }) {
-  const supabase = supabaseServer();
+export default async function SiteDetailPage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const { id } = await params;
+  const supabase = await supabaseServer();
 
   // RLS-scoped read: returns the row only if it belongs to the signed-in user.
   const { data: siteData } = await supabase
     .from("sites")
     .select("id, domain, url, verified, security_score, last_scan_at, status")
-    .eq("id", params.id)
+    .eq("id", id)
     .maybeSingle();
   if (!siteData) notFound();
   const site = siteData as {
@@ -107,7 +112,7 @@ export default async function SiteDetailPage({ params }: { params: { id: string 
 
   const rank: Record<Severity, number> = { red: 2, yellow: 1, green: 0 };
   const current = allFindings
-    .filter((f) => f.state !== "resolved")
+    .filter((f) => f.state !== "resolved" && f.severity !== "green")
     .sort((a, b) => rank[b.severity] - rank[a.severity]);
   const resolved = allFindings.filter((f) => f.state === "resolved");
 

@@ -11,7 +11,12 @@ tries to break in) and requires **proven domain ownership** before any scan.
 
 ## Status
 
-Live at **paznic.eu** (paznic.vercel.app redirects there). Phases 0–4 built: scan engine (5 passive checks, findings diff,
+**Checked 14 November 2026:** `paznic.eu` and `paznic.vercel.app` currently return
+`402 DEPLOYMENT_DISABLED`. Local typecheck, all 13 test scripts, and production
+build pass. Restore hosting and address the security and capacity findings in
+[the readiness review](docs/READINESS-2026-11-14.md) before customer demos.
+
+Configured production domain: **paznic.eu** (paznic.vercel.app redirects there when enabled). Phases 0–4 built: scan engine (5 passive checks, findings diff,
 scoring), AI layer (Diagnostician + Herald alerts), auth + domain verification, customer dashboard.
 Outbound `node:tls` / `node:dns` are confirmed working on Vercel serverless.
 
@@ -67,6 +72,8 @@ Agents: **Foreman** (scheduler) · **Sentinel** (scanner) · **Diagnostician** (
 
 ## Next step
 
-Customer discovery (Romania + English-speaking markets): get 5–10 small-business site owners onto
-the free tier and find out what they'd pay. Stripe (Phase 5) is ~2–3 days of work and is worth
-building the moment someone says yes — not before. See roadmap §6 and §9.
+The selected first market is website design and maintenance agencies. After
+the readiness blockers are resolved, run a small, assisted pilot with three
+agencies and validate repeated use and willingness to pay. The scope, demo,
+invitation copy and success criteria are in [the agency pilot](docs/AGENCY-PILOT.md).
+Billing remains unimplemented; validate the offer before building checkout.

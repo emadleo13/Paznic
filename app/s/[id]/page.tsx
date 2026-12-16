@@ -17,9 +17,15 @@ type Search = { lang?: string };
 // A result page is about someone else's domain. Keeping it out of search
 // results means a shareable link stays a link you chose to send, not a
 // permanent public record of a stranger's weaknesses.
-export function generateMetadata({ searchParams }: { searchParams: Search }) {
+export async function generateMetadata({
+  searchParams,
+}: {
+  searchParams: Promise<Search>;
+}) {
+  const query = await searchParams;
+
   return {
-    title: tPublic(toLanguage(searchParams.lang)).metaTitle,
+    title: tPublic(toLanguage(query.lang)).metaTitle,
     robots: { index: false, follow: false },
   };
 }
@@ -36,19 +42,20 @@ export default async function SharedScanPage({
   params,
   searchParams,
 }: {
-  params: { id: string };
-  searchParams: Search;
+  params: Promise<{ id: string }>;
+  searchParams: Promise<Search>;
 }) {
+  const [{ id }, query] = await Promise.all([params, searchParams]);
   // ?lang=ro is what the outreach links carry: the email is Romanian, so the
   // page it opens has to be. Anything else (including no param — the home-page
   // scan box, which is English) falls back to English.
-  const language = toLanguage(searchParams.lang);
+  const language = toLanguage(query.lang);
   const s = tPublic(language);
 
   const { data } = await db()
     .from("public_scans")
     .select("domain, score, summary, created_at")
-    .eq("id", params.id)
+    .eq("id", id)
     .maybeSingle();
   if (!data) notFound();
 
@@ -63,7 +70,8 @@ export default async function SharedScanPage({
   // can be frozen the moment the response is returned, which would drop a
   // detached promise and quietly undercount. It is one indexed update and it
   // swallows its own errors, so it cannot fail or noticeably delay the page.
-  await recordShareView(params.id, headers().get("user-agent"));
+  const requestHeaders = await headers();
+  await recordShareView(id, requestHeaders.get("user-agent"));
 
   const result: ScanResult = {
     domain: row.domain,

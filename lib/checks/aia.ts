@@ -2,30 +2,58 @@
  * Browser-style repair of an incomplete certificate chain.
  *
  * Many servers send their certificate without the intermediate that links it
- * to a trusted root. Browsers (Chrome, Edge, Safari) repair that themselves by
- * downloading the missing certificate from the "CA Issuers" URL inside the
- * certificate (Authority Information Access). Node doesn't, so without this
- * Paznic reported "visitors cannot load the site" for sites that open normally
- * in a browser. Let's Encrypt's Generation Y chain made this common: since May
- * 2026 its default chain needs the cross-signed Root YR, and servers that drop
- * it are only reachable through AIA.
+ * to a trusted root. Browsers repair that themselves by downloading the missing
+ * certificate from the Authority Information Access (AIA) URL. Node does not,
+ * so Paznic can use the same repair path when the issuer URL is safe to fetch.
  *
- * Two rules keep this from becoming a hole:
- *   - Downloaded certificates are only ever INTERMEDIATES. Node treats any
- *     self-signed certificate passed in `ca` as a trust anchor, so a
- *     self-signed download is discarded — otherwise a site could vouch for
- *     itself. A non-self-signed one only helps if it chains to a real root.
- *   - The download URL comes from a stranger's certificate, so it may only
- *     reach public addresses over plain http(s), with small size, time and
- *     hop limits. Otherwise a site could point our server at internal hosts.
+ * Every outbound connection in this module uses the shared safe-network policy:
+ *   - only globally routable addresses are accepted (including every DNS answer)
+ *   - the vetted addresses are pinned for the lifetime of each connection
+ *   - issuer URLs are limited to HTTP/HTTPS on ports 80/443, without credentials
+ *   - redirects are not followed; the CA Issuers response must be served directly
+ *   - downloads, DNS, handshakes and the complete repair operation are bounded
+ *
+ * Downloaded certificates are only ever intermediates. Self-signed downloads
+ * are rejected, and allowPartialTrustChain is deliberately left disabled so a
+ * downloaded intermediate cannot terminate the chain as a trust anchor.
  */
 
-import dns from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
 import { X509Certificate } from "node:crypto";
+import type { ClientRequest, IncomingMessage } from "node:http";
+import type { RequestOptions as HttpsRequestOptions } from "node:https";
+import {
+  createPinnedLookup,
+  isPublicAddress,
+  normalizeHostname,
+  resolvePublicTarget,
+  type PinnedTarget,
+} from "./safe-network";
+
+export { isPublicAddress } from "./safe-network";
+
+/**
+ * Return the CA set Node would normally trust. On modern Node this includes
+ * configured system and extra CA certificates; older supported runtimes fall
+ * back to the bundled roots. Supplying `ca` overrides Node's implicit list, so
+ * chain repair must explicitly preserve the normal trust set before appending
+ * the downloaded intermediate.
+ */
+export function getDefaultTrustedCaCertificates(): string[] {
+  const runtimeTls = tls as typeof tls & {
+    getCACertificates?: (type?: string) => string[];
+  };
+  try {
+    const certificates = runtimeTls.getCACertificates?.call(tls, "default");
+    if (certificates) return [...certificates];
+  } catch {
+    // Older runtimes and unusual crypto builds may not expose this API.
+  }
+  return [...tls.rootCertificates];
+}
 
 /** OpenSSL chain errors that mean "the chain stops short of a root I know". */
 export const INCOMPLETE_CHAIN_ERRORS = new Set([
@@ -35,118 +63,36 @@ export const INCOMPLETE_CHAIN_ERRORS = new Set([
 ]);
 
 const MAX_HOPS = 2;
-const TIMEOUT_MS = 4_000;
 const MAX_CERT_BYTES = 16 * 1024;
+const OPERATION_TIMEOUT_MS = 4_000;
+const DEFAULT_TOTAL_TIMEOUT_MS = 20_000;
 const CACHE_TTL_MS = 10 * 60 * 1000;
 
-const NON_PUBLIC = new net.BlockList();
-for (const [subnet, prefix] of [
-  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
-  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.168.0.0", 16],
-  ["198.18.0.0", 15], ["224.0.0.0", 4], ["240.0.0.0", 4],
-] as const) {
-  NON_PUBLIC.addSubnet(subnet, prefix, "ipv4");
-}
-// No ::ffff:0:0/96 rule here: BlockList matches IPv4 addresses against
-// IPv4-mapped IPv6 rules, so that rule would refuse every IPv4 address.
-// Mapped addresses are unwrapped in isPublicAddress instead.
-for (const [subnet, prefix] of [
-  ["::", 128], ["::1", 128], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8],
-] as const) {
-  NON_PUBLIC.addSubnet(subnet, prefix, "ipv6");
-}
+export type AiaGet = (
+  target: URL,
+  options: HttpsRequestOptions,
+  callback: (response: IncomingMessage) => void,
+) => ClientRequest;
 
-export function isPublicAddress(ip: string): boolean {
-  const mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
-  if (mapped) return isPublicAddress(mapped[1]);
-  // Hex-form mapped addresses (::ffff:7f00:1) — unwrap too, or refuse if malformed.
-  const hexMapped = ip.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-  if (hexMapped) {
-    const [hi, lo] = [parseInt(hexMapped[1], 16), parseInt(hexMapped[2], 16)];
-    return isPublicAddress(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
-  }
-  const family = net.isIP(ip);
-  if (family === 0) return false;
-  return !NON_PUBLIC.check(ip, family === 4 ? "ipv4" : "ipv6");
+export interface AiaTransportDependencies {
+  /** Injectable resolver and transports keep the security tests deterministic and offline. */
+  resolveTarget?: (hostname: string) => Promise<PinnedTarget>;
+  httpGet?: AiaGet;
+  httpsGet?: AiaGet;
+  tlsConnect?: typeof tls.connect;
+  dnsTimeoutMs?: number;
+  requestTimeoutMs?: number;
+  totalTimeoutMs?: number;
 }
 
-export function isSelfSigned(cert: X509Certificate): boolean {
-  return cert.subject === cert.issuer;
-}
-
-/** Only a CA certificate issued by someone else may join the chain (see header). */
-export function usableIntermediate(cert: X509Certificate): boolean {
-  return cert.ca && !isSelfSigned(cert);
-}
-
-export function caIssuerUrls(cert: X509Certificate): string[] {
-  return [...(cert.infoAccess ?? "").matchAll(/CA Issuers - URI:(\S+)/g)].map((m) => m[1]);
-}
-
-export async function fetchIssuerCertificate(url: string): Promise<X509Certificate | null> {
-  let target: URL;
-  try {
-    target = new URL(url);
-  } catch {
-    return null;
-  }
-  if (target.protocol !== "http:" && target.protocol !== "https:") return null;
-
-  let address: string;
-  try {
-    const all = await dns.lookup(target.hostname, { all: true });
-    if (all.length === 0 || !all.every((a) => isPublicAddress(a.address))) return null;
-    address = all[0].address;
-  } catch {
-    return null;
-  }
-  const family = net.isIP(address);
-
-  const client = target.protocol === "https:" ? https : http;
-  return new Promise((resolve) => {
-    const req = client.get(
-      target,
-      {
-        timeout: TIMEOUT_MS,
-        headers: { accept: "application/pkix-cert, */*" },
-        // Connect to the address vetted above, never to a second lookup's answer.
-        lookup: ((_host: string, opts: { all?: boolean }, cb: (...args: unknown[]) => void) =>
-          opts?.all ? cb(null, [{ address, family }]) : cb(null, address, family)) as never,
-      },
-      (res) => {
-        if (res.statusCode !== 200) {
-          res.resume();
-          return resolve(null);
-        }
-        const chunks: Buffer[] = [];
-        let size = 0;
-        res.on("data", (chunk: Buffer) => {
-          size += chunk.length;
-          if (size > MAX_CERT_BYTES) {
-            req.destroy();
-            resolve(null);
-          } else {
-            chunks.push(chunk);
-          }
-        });
-        res.on("end", () => resolve(parseCertificate(Buffer.concat(chunks))));
-        res.on("error", () => resolve(null));
-      },
-    );
-    req.on("timeout", () => {
-      req.destroy();
-      resolve(null);
-    });
-    req.on("error", () => resolve(null));
-  });
-}
-
-function parseCertificate(body: Buffer): X509Certificate | null {
-  try {
-    return new X509Certificate(body); // DER or PEM; PKCS#7 bundles are not supported
-  } catch {
-    return null;
-  }
+export interface AiaTransport {
+  fetchIssuerCertificate(url: string): Promise<X509Certificate | null>;
+  completeChain(
+    host: string,
+    port?: number,
+    pinnedTarget?: PinnedTarget,
+    budgetMs?: number,
+  ): Promise<string[] | null>;
 }
 
 interface Handshake {
@@ -155,77 +101,387 @@ interface Handshake {
   peer: tls.DetailedPeerCertificate | null;
 }
 
-function handshake(host: string, port: number, ca?: string[]): Promise<Handshake> {
-  return new Promise((resolve) => {
-    const socket = tls.connect(
-      { host, port, servername: host, rejectUnauthorized: false, timeout: TIMEOUT_MS, ...(ca ? { ca } : {}) },
-      () => {
-        const peer = socket.getPeerCertificate(true);
-        resolve({
-          authorized: socket.authorized,
-          error: socket.authorizationError ? String(socket.authorizationError) : null,
-          peer: peer && Object.keys(peer).length > 0 ? peer : null,
-        });
-        socket.destroy();
-      },
+function positiveTimeout(value: number | undefined, fallback: number): number {
+  return Number.isFinite(value) && value !== undefined && value > 0
+    ? Math.max(1, Math.floor(value))
+    : fallback;
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  if (timeoutMs <= 0) {
+    return Promise.reject(Object.assign(new Error(`${label} deadline exceeded`), { code: "ETIMEDOUT" }));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(Object.assign(new Error(`${label} timeout after ${timeoutMs}ms`), { code: "ETIMEDOUT" })),
+      timeoutMs,
     );
-    socket.on("timeout", () => {
-      socket.destroy();
-      resolve({ authorized: false, error: "timeout", peer: null });
-    });
-    socket.on("error", (err: NodeJS.ErrnoException) =>
-      resolve({ authorized: false, error: err.code ?? err.message, peer: null }),
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
     );
   });
 }
 
-/** The highest certificate the server actually sent — where the chain breaks off. */
-function topOfServedChain(peer: tls.DetailedPeerCertificate): X509Certificate | null {
-  let current = peer;
-  const seen = new Set<string>();
-  while (current.issuerCertificate && current.issuerCertificate !== current && !seen.has(current.fingerprint256)) {
-    seen.add(current.fingerprint256);
-    current = current.issuerCertificate;
+function parseIssuerUrl(input: string): URL | null {
+  if (typeof input !== "string" || input.length === 0 || input.length > 2_048) return null;
+
+  let target: URL;
+  try {
+    target = new URL(input);
+  } catch {
+    return null;
   }
-  return parseCertificate(current.raw);
+
+  if (target.protocol !== "http:" && target.protocol !== "https:") return null;
+  if (target.username || target.password || !target.hostname) return null;
+
+  // AIA is certificate retrieval, not a general-purpose port scanner.
+  const expectedPort = target.protocol === "https:" ? 443 : 80;
+  if (target.port && Number(target.port) !== expectedPort) return null;
+
+  try {
+    normalizeHostname(target.hostname);
+  } catch {
+    return null;
+  }
+
+  // Fragments are not sent over HTTP and should not affect the cache/request.
+  target.hash = "";
+  return target;
 }
 
-const cache = new Map<string, { at: number; value: Promise<string[] | null> }>();
+function validPinnedTarget(host: string, target: PinnedTarget): boolean {
+  let normalized: string;
+  try {
+    normalized = normalizeHostname(host);
+  } catch {
+    return false;
+  }
+  if (target.hostname !== normalized) return false;
 
-/**
- * Intermediates (PEM) that complete this host's chain to a trusted root:
- * `[]` when the served chain is already fine, `null` when it can't be completed
- * (then browsers can't load it either). Cached so the SSL check and the page
- * probe of one scan share a single discovery.
- */
-export function completeChain(host: string, port = 443): Promise<string[] | null> {
-  const key = `${host}:${port}`;
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.value;
-  const value = discover(host, port);
-  cache.set(key, { at: Date.now(), value });
-  return value;
+  const addresses = target.addresses ?? [{ address: target.address, family: target.family }];
+  if (addresses.length === 0) return false;
+  if (!addresses.some((record) => record.address === target.address && record.family === target.family)) {
+    return false;
+  }
+
+  return addresses.every((record) =>
+    net.isIP(record.address) === record.family && isPublicAddress(record.address),
+  );
 }
 
-async function discover(host: string, port: number): Promise<string[] | null> {
-  const first = await handshake(host, port);
-  if (first.authorized) return [];
-  if (!first.peer || !first.error || !INCOMPLETE_CHAIN_ERRORS.has(first.error)) return null;
+function parseCertificate(body: Buffer): X509Certificate | null {
+  try {
+    return new X509Certificate(body); // DER or PEM; PKCS#7 bundles are not supported.
+  } catch {
+    return null;
+  }
+}
 
-  let top = topOfServedChain(first.peer);
-  const extra: string[] = [];
-  for (let hop = 0; top && hop < MAX_HOPS; hop++) {
-    let issuer: X509Certificate | null = null;
-    for (const url of caIssuerUrls(top)) {
-      issuer = await fetchIssuerCertificate(url);
-      if (issuer) break;
+export function isSelfSigned(cert: X509Certificate): boolean {
+  return cert.subject === cert.issuer;
+}
+
+/** Only a CA certificate issued by someone else may join the chain. */
+export function usableIntermediate(cert: X509Certificate): boolean {
+  return cert.ca && !isSelfSigned(cert);
+}
+
+export function caIssuerUrls(cert: X509Certificate): string[] {
+  return [...(cert.infoAccess ?? "").matchAll(/CA Issuers - URI:(\S+)/g)].map((match) => match[1]);
+}
+
+const defaultHttpGet: AiaGet = (target, options, callback) => http.get(target, options, callback);
+const defaultHttpsGet: AiaGet = (target, options, callback) => https.get(target, options, callback);
+
+/** Build the AIA transport with injectable dependencies for offline security tests. */
+export function createAiaTransport(dependencies: AiaTransportDependencies = {}): AiaTransport {
+  const resolveTarget = dependencies.resolveTarget ?? resolvePublicTarget;
+  const httpGet = dependencies.httpGet ?? defaultHttpGet;
+  const httpsGet = dependencies.httpsGet ?? defaultHttpsGet;
+  const tlsConnect = dependencies.tlsConnect ?? tls.connect;
+  const dnsTimeoutMs = positiveTimeout(dependencies.dnsTimeoutMs, OPERATION_TIMEOUT_MS);
+  const requestTimeoutMs = positiveTimeout(dependencies.requestTimeoutMs, OPERATION_TIMEOUT_MS);
+  const totalTimeoutMs = positiveTimeout(dependencies.totalTimeoutMs, DEFAULT_TOTAL_TIMEOUT_MS);
+  const cache = new Map<string, { at: number; value: Promise<string[] | null> }>();
+
+  async function fetchIssuerCertificate(url: string): Promise<X509Certificate | null> {
+    return fetchIssuerCertificateWithBudget(url, requestTimeoutMs);
+  }
+
+  function handshake(
+    pinned: PinnedTarget,
+    port: number,
+    ca: string[] | undefined,
+    budgetMs: number,
+  ): Promise<Handshake> {
+    if (port !== 443 || budgetMs <= 0) {
+      return Promise.resolve({ authorized: false, error: port !== 443 ? "unsupported TLS port" : "timeout", peer: null });
     }
-    if (!issuer || !usableIntermediate(issuer)) return null;
 
-    extra.push(issuer.toString());
-    const retry = await handshake(host, port, [...tls.rootCertificates, ...extra]);
-    if (retry.authorized) return extra;
-    top = issuer;
+    const timeoutMs = Math.max(1, Math.min(requestTimeoutMs, budgetMs));
+    return new Promise<Handshake>((resolve) => {
+      let settled = false;
+      let socket: tls.TLSSocket | null = null;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
+      const settle = (result: Handshake) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        socket?.destroy();
+        resolve(result);
+      };
+
+      timer = setTimeout(
+        () => settle({ authorized: false, error: "timeout", peer: null }),
+        timeoutMs,
+      );
+
+      try {
+        socket = tlsConnect(
+          {
+            host: pinned.hostname,
+            port,
+            ...(net.isIP(pinned.hostname) === 0 ? { servername: pinned.hostname } : {}),
+            lookup: createPinnedLookup(pinned),
+            rejectUnauthorized: false,
+            ...(ca ? { ca } : {}),
+          },
+          () => {
+            if (!socket) return;
+            const peer = socket.getPeerCertificate(true);
+            const usablePeer = peer && Object.keys(peer).length > 0 ? peer : null;
+            let identityError: Error | undefined;
+            if (usablePeer) {
+              try {
+                identityError = tls.checkServerIdentity(pinned.hostname, usablePeer) ?? undefined;
+              } catch (error) {
+                identityError = error instanceof Error ? error : new Error(String(error));
+              }
+            }
+            const authorizationError = socket.authorizationError
+              ? String(socket.authorizationError)
+              : null;
+            const identityCode = identityError
+              ? (identityError as NodeJS.ErrnoException).code ?? identityError.message
+              : null;
+            settle({
+              authorized: socket.authorized && !identityError,
+              // A hostname mismatch takes precedence over a chain error. AIA
+              // must never turn a certificate for another host into a pass.
+              error: identityCode ?? authorizationError,
+              peer: usablePeer,
+            });
+          },
+        );
+        socket.once("timeout", () => settle({ authorized: false, error: "timeout", peer: null }));
+        socket.once("error", (error: NodeJS.ErrnoException) =>
+          settle({ authorized: false, error: error.code ?? error.message, peer: null }),
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        settle({ authorized: false, error: message, peer: null });
+      }
+    });
   }
-  return null;
+
+  function topOfServedChain(peer: tls.DetailedPeerCertificate): X509Certificate | null {
+    let current = peer;
+    const seen = new Set<string>();
+    while (
+      current.issuerCertificate &&
+      current.issuerCertificate !== current &&
+      !seen.has(current.fingerprint256)
+    ) {
+      seen.add(current.fingerprint256);
+      current = current.issuerCertificate;
+    }
+    return parseCertificate(current.raw);
+  }
+
+  async function discover(
+    pinned: PinnedTarget,
+    port: number,
+    deadline: number,
+  ): Promise<string[] | null> {
+    const remaining = () => Math.max(0, deadline - Date.now());
+    const first = await handshake(pinned, port, undefined, remaining());
+    if (first.authorized) return [];
+    if (!first.peer || !first.error || !INCOMPLETE_CHAIN_ERRORS.has(first.error)) return null;
+
+    let top = topOfServedChain(first.peer);
+    const extra: string[] = [];
+
+    for (let hop = 0; top && hop < MAX_HOPS && remaining() > 0; hop++) {
+      let issuer: X509Certificate | null = null;
+      for (const url of caIssuerUrls(top)) {
+        issuer = await fetchIssuerCertificateWithBudget(url, remaining());
+        if (issuer) break;
+      }
+      if (!issuer || !usableIntermediate(issuer) || remaining() <= 0) return null;
+
+      extra.push(issuer.toString());
+      const retry = await handshake(pinned, port, [...getDefaultTrustedCaCertificates(), ...extra], remaining());
+      if (retry.authorized) return extra;
+      top = issuer;
+    }
+    return null;
+  }
+
+  async function fetchIssuerCertificateWithBudget(
+    url: string,
+    budgetMs: number,
+  ): Promise<X509Certificate | null> {
+    const target = parseIssuerUrl(url);
+    if (!target || budgetMs <= 0) return null;
+    const deadline = Date.now() + budgetMs;
+
+    let pinned: PinnedTarget;
+    try {
+      const dnsBudgetMs = Math.min(dnsTimeoutMs, deadline - Date.now());
+      if (dnsBudgetMs <= 0) return null;
+      pinned = await withTimeout(
+        resolveTarget(target.hostname),
+        dnsBudgetMs,
+        "AIA DNS resolution",
+      );
+    } catch {
+      return null;
+    }
+    if (!validPinnedTarget(target.hostname, pinned)) return null;
+
+    return new Promise<X509Certificate | null>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let request: ClientRequest | null = null;
+      const requestBudgetMs = Math.floor(Math.min(requestTimeoutMs, deadline - Date.now()));
+      if (requestBudgetMs <= 0) {
+        resolve(null);
+        return;
+      }
+
+      const settle = (value: X509Certificate | null) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(value);
+      };
+
+      const options: HttpsRequestOptions = {
+        timeout: requestBudgetMs,
+        lookup: createPinnedLookup(pinned),
+        headers: { accept: "application/pkix-cert, application/x-x509-ca-cert, */*" },
+        ...(target.protocol === "https:" && net.isIP(pinned.hostname) === 0
+          ? { servername: pinned.hostname }
+          : {}),
+      };
+      const get = target.protocol === "https:" ? httpsGet : httpGet;
+
+      try {
+        request = get(target, options, (response) => {
+          if (response.statusCode !== 200) {
+            response.resume();
+            settle(null);
+            return;
+          }
+
+          const declaredLength = Number(response.headers["content-length"]);
+          if (Number.isFinite(declaredLength) && declaredLength > MAX_CERT_BYTES) {
+            response.destroy();
+            settle(null);
+            return;
+          }
+
+          const chunks: Buffer[] = [];
+          let size = 0;
+          response.on("data", (value: Buffer | Uint8Array | string) => {
+            if (settled) return;
+            const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
+            size += chunk.length;
+            if (size > MAX_CERT_BYTES) {
+              response.destroy();
+              request?.destroy();
+              settle(null);
+              return;
+            }
+            chunks.push(chunk);
+          });
+          response.once("end", () => settle(parseCertificate(Buffer.concat(chunks))));
+          response.once("aborted", () => settle(null));
+          response.once("error", () => settle(null));
+        });
+      } catch {
+        settle(null);
+        return;
+      }
+
+      timer = setTimeout(() => {
+        request?.destroy();
+        settle(null);
+      }, requestBudgetMs);
+      request.once("error", () => settle(null));
+    });
+  }
+
+  async function completeChain(
+    host: string,
+    port = 443,
+    suppliedTarget?: PinnedTarget,
+    budgetMs = totalTimeoutMs,
+  ): Promise<string[] | null> {
+    if (port !== 443 || budgetMs <= 0) return null;
+
+    const operationBudgetMs = Math.min(totalTimeoutMs, budgetMs);
+    const deadline = Date.now() + operationBudgetMs;
+    let pinned: PinnedTarget;
+    if (suppliedTarget) {
+      if (!validPinnedTarget(host, suppliedTarget)) return null;
+      pinned = suppliedTarget;
+    } else {
+      try {
+        const dnsBudgetMs = Math.min(dnsTimeoutMs, deadline - Date.now());
+        if (dnsBudgetMs <= 0) return null;
+        pinned = await withTimeout(
+          resolveTarget(host),
+          dnsBudgetMs,
+          "AIA DNS resolution",
+        );
+      } catch {
+        return null;
+      }
+      if (!validPinnedTarget(host, pinned)) return null;
+    }
+
+    const addresses = (pinned.addresses ?? [{ address: pinned.address, family: pinned.family }])
+      .map((record) => `${record.family}:${record.address}`)
+      .sort()
+      .join(",");
+    const key = `${pinned.hostname}:${port}:${addresses}`;
+    const cacheable = budgetMs >= totalTimeoutMs;
+
+    if (cacheable) {
+      const hit = cache.get(key);
+      if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.value;
+    }
+
+    const value = discover(pinned, port, deadline).catch(() => null);
+    if (cacheable) cache.set(key, { at: Date.now(), value });
+    return value;
+  }
+
+  return { fetchIssuerCertificate, completeChain };
 }
+
+const defaultTransport = createAiaTransport();
+
+export const fetchIssuerCertificate = defaultTransport.fetchIssuerCertificate;
+export const completeChain = defaultTransport.completeChain;
+export const AIA_TOTAL_TIMEOUT_MS = DEFAULT_TOTAL_TIMEOUT_MS;

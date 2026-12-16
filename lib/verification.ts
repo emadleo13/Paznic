@@ -22,6 +22,30 @@ const LOOKUP_TIMEOUT_MS = 5_000;
 /** How long a code stays valid; renewing extends it from the moment of renewal. */
 export const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** A verification token is usable only while pending and strictly unexpired. */
+export function isPendingVerification(
+  status: unknown,
+  expiresAt: string,
+  nowMs: number = Date.now(),
+): boolean {
+  const expiryMs = Date.parse(expiresAt);
+  return status === "pending" && Number.isFinite(expiryMs) && expiryMs > nowMs;
+}
+
+/** File proof must be an exact response from the requested URL, without redirects. */
+export function isValidVerificationFileResponse(
+  probe: { ok: boolean; status: number | null; url: string; body: string },
+  expectedUrl: string,
+  token: string,
+): boolean {
+  return (
+    probe.ok === true &&
+    probe.status === 200 &&
+    probe.url === expectedUrl &&
+    probe.body.trim() === token
+  );
+}
+
 export interface VerificationInstructions {
   dns: { type: "TXT"; host: string; value: string };
   file: { url: string; content: string };
@@ -50,9 +74,15 @@ async function checkDnsTxt(domain: string, token: string): Promise<boolean> {
 }
 
 async function checkFile(domain: string, token: string): Promise<boolean> {
-  const probe = await rawHttp(`https://${domain}${FILE_PATH}`);
-  if (!probe.ok || probe.status !== 200) return false;
-  return probe.body.trim() === token || probe.body.includes(token);
+  const url = `https://${domain}${FILE_PATH}`;
+
+  try {
+    const expectedUrl = new URL(url).toString();
+    const probe = await rawHttp(url, undefined, { followRedirects: false });
+    return isValidVerificationFileResponse(probe, expectedUrl, token);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -117,15 +147,23 @@ export interface VerificationView {
 export async function getVerificationView(token: string): Promise<VerificationView | null> {
   const { data } = await db()
     .from("site_verifications")
-    .select("expires_at, sites(domain, verified)")
+    .select("expires_at, status, sites(domain, verified)")
     .eq("token", token)
     .maybeSingle();
+
   if (!data) return null;
-  const site = (data as any).sites;
+
+  const row = data as any;
+  const site = row.sites;
+
+  if (!site || (!site.verified && row.status !== "pending")) return null;
+
+  const expiryMs = Date.parse(row.expires_at);
+
   return {
     domain: site.domain,
     verified: site.verified,
-    expired: new Date((data as any).expires_at) < new Date(),
+    expired: !Number.isFinite(expiryMs) || expiryMs <= Date.now(),
     instructions: verificationInstructions(site.domain, token),
   };
 }
@@ -153,22 +191,30 @@ export async function runVerification(token: string): Promise<VerificationResult
 
   const row = data as any;
   const site = row.sites;
+
+  if (!site) return { ok: false, reason: "Verification link not found." };
+
   if (site.verified) {
     return { ok: true, domain: site.domain, site_id: row.site_id, method: "already" };
   }
-  if (new Date(row.expires_at) < new Date()) {
-    return {
-      ok: false,
-      domain: site.domain,
-      reason:
-        "This verification code has expired. Reload the site's page in your Paznic dashboard to renew it — " +
-        "the DNS record or file you already added keeps working.",
-    };
+
+  if (!isPendingVerification(row.status, row.expires_at)) {
+    const reason =
+      row.status !== "pending"
+        ? "This verification code is no longer active. Reload the site's page in your Paznic dashboard to request a new one."
+        : "This verification code has expired. Reload the site's page in your Paznic dashboard to renew it — " +
+          "the DNS record or file you already added keeps working.";
+
+    return { ok: false, domain: site.domain, reason };
   }
 
   let method: "dns_txt" | "file" | null = null;
-  if (await checkDnsTxt(site.domain, token)) method = "dns_txt";
-  else if (await checkFile(site.domain, token)) method = "file";
+
+  if (await checkDnsTxt(site.domain, token)) {
+    method = "dns_txt";
+  } else if (await checkFile(site.domain, token)) {
+    method = "file";
+  }
 
   if (!method) {
     return {
@@ -178,9 +224,36 @@ export async function runVerification(token: string): Promise<VerificationResult
     };
   }
 
-  const now = new Date().toISOString();
-  await client.from("sites").update({ verified: true, verified_at: now }).eq("id", row.site_id);
-  await client.from("site_verifications").update({ status: "verified", method }).eq("id", row.id);
+  // The RPC updates the verification row and site in one database transaction.
+  // It also rechecks pending status and expiry to prevent race conditions.
+  const { data: completed, error: completionError } = await client.rpc(
+    "complete_site_verification",
+    {
+      p_verification_id: row.id,
+      p_site_id: row.site_id,
+      p_method: method,
+    },
+  );
+
+  if (completionError || completed !== true) {
+    // Another request may have completed verification at the same time.
+    const { data: currentSite } = await client
+      .from("sites")
+      .select("verified")
+      .eq("id", row.site_id)
+      .maybeSingle();
+
+    if (currentSite?.verified) {
+      return { ok: true, domain: site.domain, site_id: row.site_id, method: "already" };
+    }
+
+    return {
+      ok: false,
+      domain: site.domain,
+      reason: "Verification could not be completed. Please try again.",
+    };
+  }
+
   log.info("site verified", { domain: site.domain, method });
   return { ok: true, domain: site.domain, site_id: row.site_id, method };
 }

@@ -20,7 +20,8 @@ export default async function DashboardLayout({ children }: { children: ReactNod
 
   // Flag set by the Resend webhook. If the columns don't exist yet (migration
   // not run), the select errors and the banner simply stays hidden.
-  const { data: account } = await supabaseServer()
+  const supabase = await supabaseServer();
+  const { data: account } = await supabase
     .from("accounts")
     .select("email, email_undeliverable_at, email_undeliverable_reason")
     .maybeSingle();
