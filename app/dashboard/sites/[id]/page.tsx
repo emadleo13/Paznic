@@ -217,14 +217,19 @@ export default async function SiteDetailPage({
             ) : (
               <div style={{ display: "grid", gap: 8 }}>
                 {scans.map((s) => (
-                  <div
+                  <Link
                     key={s.id}
+                    href={"/dashboard/sites/" + site.id + "/scans/" + s.id}
                     style={{
                       ...card,
                       padding: "10px 14px",
                       display: "flex",
                       justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 12,
                       fontSize: 14,
+                      color: colors.text,
+                      textDecoration: "none",
                     }}
                   >
                     <span style={{ color: colors.muted }}>{fmt(s.started_at)}</span>
@@ -232,7 +237,8 @@ export default async function SiteDetailPage({
                       {s.checks_run?.length ?? 0} checks · {s.status}
                     </span>
                     <span style={{ fontWeight: 600 }}>{s.score ?? "—"}</span>
-                  </div>
+                    <span aria-hidden="true" style={{ color: colors.accent }}>View details →</span>
+                  </Link>
                 ))}
               </div>
             )}

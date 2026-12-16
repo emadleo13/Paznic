@@ -205,6 +205,16 @@ export async function scanSite(
       resolved: diff.toResolve.length,
       needs_ai: diff.needsAi.length,
       explained: explanations.length,
+      // Preserve exact per-run output: findings rows are diffed in place
+      // between scans, so the scan row must retain its own evidence snapshot.
+      check_results: raw.map((finding) => ({
+        check_type: finding.check_type,
+        fingerprint: finding.fingerprint,
+        severity: finding.severity,
+        title: finding.title,
+        evidence: finding.evidence,
+        remediation: finding.remediation ?? null,
+      })),
     };
 
     await client
