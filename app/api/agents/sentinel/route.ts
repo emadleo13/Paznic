@@ -7,7 +7,7 @@
  */
 
 import { isAuthorized, unauthorized } from "@/lib/auth";
-import { runSentinel } from "@/lib/agents/sentinel";
+import { areScanStartsPaused, runSentinel } from "@/lib/agents/sentinel";
 import type { ScanFrequency } from "@/lib/plans";
 
 export const runtime = "nodejs";
@@ -21,6 +21,9 @@ const TIERS: ScanFrequency[] = ["weekly", "daily", "hourly"];
 
 export async function GET(req: Request): Promise<Response> {
   if (!isAuthorized(req)) return unauthorized();
+  if (areScanStartsPaused()) {
+    return Response.json({ ok: false, error: "Scanning is temporarily paused for maintenance." }, { status: 503 });
+  }
 
   const tier = new URL(req.url).searchParams.get("tier") as ScanFrequency | null;
   if (!tier || !TIERS.includes(tier)) {

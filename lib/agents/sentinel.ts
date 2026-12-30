@@ -34,6 +34,11 @@ import {
 } from "./diagnostician";
 import { sendAlertIfNeeded } from "./herald";
 
+/** Temporary operational gate used only during the scanner migration cutover. */
+export function areScanStartsPaused(): boolean {
+  return process.env.PAZNIC_SCAN_STARTS_PAUSED === "1";
+}
+
 export const MAX_SITES_PER_RUN = 10;
 const CONCURRENCY = 3;
 /** Stop starting new batches after this much of the 60s function budget. A
@@ -286,6 +291,11 @@ export async function failStuckScans(): Promise<number> {
 const FUNCTION_BUDGET_MS = 55_000;
 
 export async function runSentinel(tier: ScanFrequency): Promise<ScanOutcome[]> {
+  if (areScanStartsPaused()) {
+    log.warn("sentinel start blocked by maintenance pause", { tier });
+    return [];
+  }
+
   const started = Date.now();
   const deadline = started + FUNCTION_BUDGET_MS;
   await failStuckScans();
@@ -340,6 +350,10 @@ export async function scanSiteOnDemand(
   siteId: string,
   opts: { ignoreCooldown?: boolean; deadline?: number } = {},
 ): Promise<OnDemandResult> {
+  if (areScanStartsPaused()) {
+    return { ok: false, reason: "Scanning is temporarily paused for maintenance." };
+  }
+
   const client = db();
 
   const { data, error } = await client
