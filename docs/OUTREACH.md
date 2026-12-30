@@ -1,11 +1,12 @@
 # Outreach — finding the first customers
 
-**Readiness update, 14 November 2026:** both public hostnames currently return
-`402 DEPLOYMENT_DISABLED`. Restore service and complete the checks in
-[the readiness review](READINESS-2026-11-14.md) before sending demo links.
-The selected first market is now **website design and maintenance agencies**;
-use [the agency pilot](AGENCY-PILOT.md) for the current offer. The small-business
-examples below are background material, not an active campaign.
+Before using any outreach template, confirm that the production website and
+scanner are operational, that the target domain is authorized for assessment,
+and that the recipient has requested the information or otherwise provided a
+valid basis for the communication. This document is a planning reference; it
+does not authorize unsolicited commercial messages. The examples below are
+historical and must be adapted to the current product scope and verified
+operational capabilities.
 
 ---
 
@@ -216,8 +217,8 @@ Check the spam folder before concluding that nobody replied.
 ## 3. Requested follow-up template (Romanian)
 
 > Use only after the recipient requests information and approves the domain
-> check. Have a native speaker review it. For agencies, use the current pilot
-> offer in AGENCY-PILOT.md instead of this historical small-business example.
+> check. Have a native speaker review it. For agency conversations, adapt
+> the scope and offer to capabilities that have been verified at the time.
 
 **Subject:** use the headline from the scan, verbatim and factual. For example:
 `{domain} — certificatul SSL expiră în 6 zile`
