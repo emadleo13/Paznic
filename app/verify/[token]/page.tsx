@@ -27,8 +27,13 @@ const codeBox: React.CSSProperties = {
 
 const label: React.CSSProperties = { fontSize: 13, color: "#8896bd", marginTop: 12 };
 
-export default async function VerifyPage({ params }: { params: { token: string } }) {
-  const view = await getVerificationView(params.token);
+export default async function VerifyPage({
+  params,
+}: {
+  params: Promise<{ token: string }>;
+}) {
+  const { token } = await params;
+  const view = await getVerificationView(token);
   if (!view) notFound();
 
   if (view.verified) {
@@ -104,7 +109,7 @@ export default async function VerifyPage({ params }: { params: { token: string }
         <code style={codeBox}>{file.content}</code>
       </section>
 
-      <VerifyButton token={params.token} />
+      <VerifyButton token={token} />
 
       <p style={{ marginTop: 28, fontSize: 13, color: "#6b7aa3" }}>
         DNS changes can take a few minutes to propagate. If the first check fails, wait a moment and

@@ -8,8 +8,14 @@
  */
 
 import tls from "node:tls";
+import net from "node:net";
+import { AIA_TOTAL_TIMEOUT_MS, completeChain, INCOMPLETE_CHAIN_ERRORS } from "../aia";
 import type { RawFinding, Site } from "../../types";
-import { completeChain, INCOMPLETE_CHAIN_ERRORS } from "../aia";
+import {
+  createPinnedLookup,
+  resolvePublicTarget,
+  type PinnedTarget,
+} from "../safe-network";
 
 export interface CertInfo {
   ok: boolean;
@@ -34,102 +40,207 @@ export interface CertInfo {
 export type CertFetcher = (host: string, port?: number) => Promise<CertInfo>;
 
 const TIMEOUT_MS = 10_000;
+const DNS_TIMEOUT_MS = 5_000;
 const WARN_DAYS = 21;
 const URGENT_DAYS = 7;
+const ALLOWED_TLS_PORT = 443;
 
-export const fetchCertificate: CertFetcher = (host, port = 443) =>
-  new Promise<CertInfo>((resolve) => {
-    let settled = false;
-    const done = (info: CertInfo) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      socket.destroy();
-      resolve(info);
-    };
+type TargetResolver = (host: string) => Promise<PinnedTarget>;
 
-    const fail = (error: string) =>
-      done({
-        ok: false,
-        authorized: false,
-        authorizationError: null,
-        subjectCN: null,
-        issuer: null,
-        validFrom: null,
-        validTo: null,
-        daysToExpiry: null,
-        hostnameMatch: false,
-        altNames: [],
-        chainCompleted: false,
-        error,
-      });
+export interface CertificateFetcherDependencies {
+  /** Injectable resolver used by deterministic tests. */
+  resolveTarget?: TargetResolver;
+  /** Injectable connector used to verify that TLS receives the pinned lookup. */
+  connect?: typeof tls.connect;
+  /** Injectable AIA repair path used by deterministic tests. */
+  completeChain?: (host: string, port: number, target: PinnedTarget) => Promise<string[] | null>;
+  /** DNS deadline; primarily injectable so timeout behavior can be tested quickly. */
+  dnsTimeoutMs?: number;
+}
 
-    const timer = setTimeout(() => fail(`TLS handshake timeout after ${TIMEOUT_MS}ms`), TIMEOUT_MS);
+function failedCertificate(error: string): CertInfo {
+  return {
+    ok: false,
+    authorized: false,
+    authorizationError: null,
+    subjectCN: null,
+    issuer: null,
+    validFrom: null,
+    validTo: null,
+    daysToExpiry: null,
+    hostnameMatch: false,
+    altNames: [],
+    chainCompleted: false,
+    error,
+  };
+}
 
-    const socket = tls.connect(
-      {
-        host,
-        port,
-        servername: host,
-        // We want to INSPECT bad certs (expired, self-signed), not reject the
-        // connection — `authorized` still tells us whether the chain is valid.
-        rejectUnauthorized: false,
-      },
-      () => {
-        const cert = socket.getPeerCertificate();
-        if (!cert || Object.keys(cert).length === 0) {
-          return fail("no peer certificate presented");
-        }
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
-        const validTo = cert.valid_to ? new Date(cert.valid_to) : null;
-        const daysToExpiry = validTo
-          ? Math.floor((validTo.getTime() - Date.now()) / 86_400_000)
-          : null;
-
-        let hostnameMatch = true;
-        try {
-          const mismatch = tls.checkServerIdentity(host, cert);
-          hostnameMatch = !mismatch;
-        } catch {
-          hostnameMatch = false;
-        }
-
-        const info: CertInfo = {
-          ok: true,
-          authorized: socket.authorized,
-          authorizationError: socket.authorizationError
-            ? String(socket.authorizationError)
-            : null,
-          subjectCN: firstString(cert.subject?.CN),
-          issuer: firstString(cert.issuer?.O) ?? firstString(cert.issuer?.CN),
-          validFrom: cert.valid_from ?? null,
-          validTo: cert.valid_to ?? null,
-          daysToExpiry,
-          hostnameMatch,
-          altNames: dnsNames(cert.subjectaltname),
-          chainCompleted: false,
-          error: null,
-        };
-
-        const chainError = info.authorizationError;
-        if (info.authorized || !chainError || !INCOMPLETE_CHAIN_ERRORS.has(chainError)) {
-          return done(info);
-        }
-
-        // The server left out an intermediate. Browsers fetch it from the
-        // certificate's AIA URL and load the site normally, so do the same
-        // before calling the certificate untrusted. completeChain has its own
-        // time limits; this handshake's timer no longer applies.
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`DNS resolution timeout after ${timeoutMs}ms`)), timeoutMs);
+    promise.then(
+      (value) => {
         clearTimeout(timer);
-        socket.destroy();
-        completeChain(host, port).then((extra) =>
-          done(extra ? { ...info, authorized: true, authorizationError: null, chainCompleted: true } : info),
-        );
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
       },
     );
-
-    socket.on("error", (err) => fail(err.message));
   });
+}
+
+/**
+ * Build a certificate fetcher that only connects to a validated public DNS
+ * answer set. The socket keeps the original hostname for SNI and certificate
+ * verification, while `lookup` pins TCP resolution to the already-vetted IPs.
+ */
+export function createCertificateFetcher(
+  dependencies: CertificateFetcherDependencies = {},
+): CertFetcher {
+  const resolveTarget = dependencies.resolveTarget ?? resolvePublicTarget;
+  const connect = dependencies.connect ?? tls.connect;
+  const repairChain = dependencies.completeChain ?? completeChain;
+  const dnsTimeoutMs = dependencies.dnsTimeoutMs ?? DNS_TIMEOUT_MS;
+
+  return async (host, port = ALLOWED_TLS_PORT): Promise<CertInfo> => {
+    if (port !== ALLOWED_TLS_PORT) {
+      return failedCertificate(`TLS checks are restricted to port ${ALLOWED_TLS_PORT}`);
+    }
+
+    let target: PinnedTarget;
+    try {
+      target = await withTimeout(resolveTarget(host), dnsTimeoutMs);
+    } catch (error) {
+      return failedCertificate(errorMessage(error));
+    }
+
+    return new Promise<CertInfo>((resolve) => {
+      let settled = false;
+      let socket: tls.TLSSocket | null = null;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
+      let handshakeComplete = false;
+
+      const done = (info: CertInfo) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (handshakeTimer) clearTimeout(handshakeTimer);
+        socket?.destroy();
+        resolve(info);
+      };
+
+      const fail = (error: string) => done(failedCertificate(error));
+
+      // Allow the initial handshake plus the bounded AIA chain-repair budget.
+      timer = setTimeout(
+        () => fail(`TLS handshake and chain-repair timeout after ${TIMEOUT_MS + AIA_TOTAL_TIMEOUT_MS}ms`),
+        TIMEOUT_MS + AIA_TOTAL_TIMEOUT_MS,
+      );
+      handshakeTimer = setTimeout(
+        () => fail(`TLS handshake timeout after ${TIMEOUT_MS}ms`),
+        TIMEOUT_MS,
+      );
+
+      try {
+        socket = connect(
+          {
+            host: target.hostname,
+            port,
+            // IP literals do not use SNI. DNS names retain the hostname for
+            // certificate selection; the socket lookup below pins the IP.
+            ...(net.isIP(target.hostname) ? {} : { servername: target.hostname }),
+            lookup: createPinnedLookup(target),
+            // We want to INSPECT bad certs (expired, self-signed), not reject
+            // the connection — `authorized` still tells us whether it's valid.
+            rejectUnauthorized: false,
+          },
+          () => {
+            if (!socket) return;
+            handshakeComplete = true;
+            if (handshakeTimer) clearTimeout(handshakeTimer);
+            void (async () => {
+              const cert = socket!.getPeerCertificate();
+              if (!cert || Object.keys(cert).length === 0) {
+                fail("no peer certificate presented");
+                return;
+              }
+              // We have copied the peer certificate. Close the first socket now;
+              // chain repair opens a separate bounded socket using the same pin.
+              socket!.destroy();
+
+              const validTo = cert.valid_to ? new Date(cert.valid_to) : null;
+              const daysToExpiry = validTo
+                ? Math.floor((validTo.getTime() - Date.now()) / 86_400_000)
+                : null;
+
+              let hostnameMatch = true;
+              try {
+                const mismatch = tls.checkServerIdentity(target.hostname, cert);
+                hostnameMatch = !mismatch;
+              } catch {
+                hostnameMatch = false;
+              }
+
+              const authorizationError = socket!.authorizationError
+                ? String(socket!.authorizationError)
+                : null;
+              const info: CertInfo = {
+                ok: true,
+                authorized: socket!.authorized,
+                authorizationError,
+                subjectCN: firstString(cert.subject?.CN),
+                issuer: firstString(cert.issuer?.O) ?? firstString(cert.issuer?.CN),
+                validFrom: cert.valid_from ?? null,
+                validTo: cert.valid_to ?? null,
+                daysToExpiry,
+                hostnameMatch,
+                altNames: dnsNames(cert.subjectaltname),
+                chainCompleted: false,
+                error: null,
+              };
+
+              // Only issuer-chain errors qualify. Hostname mismatches, expired
+              // certificates and other TLS failures must not be hidden by AIA.
+              if (
+                !info.authorized &&
+                info.hostnameMatch &&
+                authorizationError &&
+                INCOMPLETE_CHAIN_ERRORS.has(authorizationError)
+              ) {
+                try {
+                  const extra = await repairChain(target.hostname, port, target);
+                  if (extra !== null) {
+                    info.authorized = true;
+                    info.authorizationError = null;
+                    info.chainCompleted = extra.length > 0;
+                  }
+                } catch {
+                  // Keep the original certificate diagnosis if chain repair fails.
+                }
+              }
+
+              done(info);
+            })().catch((error: unknown) => fail(errorMessage(error)));
+          },
+        );
+        socket.on("error", (err) => {
+          if (!handshakeComplete) fail(err.message);
+        });
+      } catch (error) {
+        fail(errorMessage(error));
+      }
+    });
+  };
+}
+
+export const fetchCertificate: CertFetcher = createCertificateFetcher();
 
 // Certificate subject fields are string | string[] depending on the cert.
 function firstString(v: string | string[] | undefined): string | null {
@@ -183,9 +294,8 @@ export async function runSsl(
   //
   // It used to be reported three ways at once: this finding, "Certificate is
   // not trusted (ERR_TLS_CERT_ALTNAME_INVALID)" with advice about self-signed
-  // certificates, and the uptime TLS finding — scoring 25 for a single problem
-  // while an expired certificate scored 50. Uptime still reports its half
-  // (visitors cannot load the site); the ssl side reports the cause once.
+  // certificates, and the uptime TLS finding — scoring 25 for one problem
+  // while an expired certificate scored 50.
   if (!cert.hostnameMatch) {
     return [
       {

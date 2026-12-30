@@ -12,7 +12,7 @@ export async function signIn(_prev: AuthState, formData: FormData): Promise<Auth
   const password = String(formData.get("password") ?? "");
   if (!email || !password) return { error: "Email and password are required." };
 
-  const supabase = supabaseServer();
+  const supabase = await supabaseServer();
   const { error } = await supabase.auth.signInWithPassword({ email, password });
   if (error) return { error: error.message };
 
@@ -29,7 +29,7 @@ export async function signUp(_prev: AuthState, formData: FormData): Promise<Auth
   // accounts.language, so the welcome scan writes in it.
   const language = toLanguage(formData.get("language"));
 
-  const supabase = supabaseServer();
+  const supabase = await supabaseServer();
   const { data, error } = await supabase.auth.signUp({
     email,
     password,
@@ -45,7 +45,7 @@ export async function signUp(_prev: AuthState, formData: FormData): Promise<Auth
 }
 
 export async function signOut(): Promise<void> {
-  const supabase = supabaseServer();
+  const supabase = await supabaseServer();
   await supabase.auth.signOut();
   redirect("/login");
 }

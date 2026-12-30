@@ -22,9 +22,9 @@ function publicEnv(): { url: string; anon: string } {
   return { url, anon };
 }
 
-export function supabaseServer() {
+export async function supabaseServer() {
   const { url, anon } = publicEnv();
-  const cookieStore = cookies();
+  const cookieStore = await cookies();
   return createServerClient(url, anon, {
     // Never served from Next's fetch cache — see lib/no-store-fetch.ts.
     global: { fetch: noStoreFetch },
@@ -39,7 +39,7 @@ export function supabaseServer() {
           );
         } catch {
           // Called from a Server Component (cookies are read-only there).
-          // middleware.ts refreshes the session cookie instead — safe to ignore.
+          // proxy.ts refreshes the session cookie instead — safe to ignore.
         }
       },
     },
@@ -47,8 +47,9 @@ export function supabaseServer() {
 }
 
 export async function currentUser(): Promise<User | null> {
+  const supabase = await supabaseServer();
   const {
     data: { user },
-  } = await supabaseServer().auth.getUser();
+  } = await supabase.auth.getUser();
   return user;
 }
