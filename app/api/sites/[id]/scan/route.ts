@@ -13,7 +13,7 @@
  */
 
 import { supabaseServer } from "@/lib/supabase-server";
-import { scanSiteOnDemand } from "@/lib/agents/sentinel";
+import { areScanStartsPaused, scanSiteOnDemand } from "@/lib/agents/sentinel";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -42,6 +42,12 @@ export async function POST(
     .maybeSingle();
   if (!site) {
     return Response.json({ ok: false, reason: "Site not found." }, { status: 404 });
+  }
+  if (areScanStartsPaused()) {
+    return Response.json(
+      { ok: false, reason: "Scanning is temporarily paused for maintenance." },
+      { status: 503 },
+    );
   }
 
   const result = await scanSiteOnDemand(id, { deadline });

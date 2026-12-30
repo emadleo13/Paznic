@@ -9,12 +9,13 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "scan:local": "tsx scripts/scan-local.ts",
-    "test": "tsx scripts/test-verification-hardening.ts && tsx scripts/test-safe-network.ts && tsx scripts/test-http-safe-network.ts && tsx scripts/test-ssl-safe-network.ts && tsx scripts/test-aia-safe-network.ts && tsx scripts/test-diff.ts && tsx scripts/test-email-events.ts && tsx scripts/test-outreach.ts && tsx scripts/test-aia.ts && tsx scripts/test-uptime.ts && tsx scripts/test-share-views.ts && tsx scripts/test-confirmed-probe.ts && tsx scripts/test-selftest.ts && tsx scripts/test-cms.ts && tsx scripts/test-ssl.ts && tsx scripts/test-ai-timeout.ts && tsx scripts/test-invariants.ts && tsx scripts/test-watchman.ts",
+    "test": "tsx scripts/test-verification-hardening.ts && tsx scripts/test-safe-network.ts && tsx scripts/test-http-safe-network.ts && tsx scripts/test-ssl-safe-network.ts && tsx scripts/test-aia-safe-network.ts && tsx scripts/test-diff.ts && tsx scripts/test-email-events.ts && tsx scripts/test-outreach.ts && tsx scripts/test-aia.ts && tsx scripts/test-uptime.ts && tsx scripts/test-share-views.ts && tsx scripts/test-confirmed-probe.ts && tsx scripts/test-selftest.ts && tsx scripts/test-cms.ts && tsx scripts/test-ssl.ts && tsx scripts/test-ai-timeout.ts && tsx scripts/test-invariants.ts && tsx scripts/test-watchman.ts && tsx scripts/test-scan-pause-gate.ts",
     "email:test": "tsx scripts/test-email.ts",
     "outreach": "tsx scripts/outreach.ts",
     "outreach:views": "tsx scripts/outreach-views.ts",
     "selftest": "tsx scripts/selftest.ts",
-    "selftest:fix": "tsx scripts/selftest-autofix.ts"
+    "selftest:fix": "tsx scripts/selftest-autofix.ts",
+    "test:scan-pause-gate": "tsx scripts/test-scan-pause-gate.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.39.0",

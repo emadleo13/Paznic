@@ -15,6 +15,7 @@
  */
 
 import { isAuthorized, unauthorized } from "@/lib/auth";
+import { areScanStartsPaused } from "@/lib/agents/sentinel";
 import {
   checkCmsData,
   checkHealth,
@@ -37,6 +38,9 @@ export const maxDuration = 60;
 
 export async function GET(req: Request): Promise<Response> {
   if (!isAuthorized(req)) return unauthorized();
+  if (areScanStartsPaused()) {
+    return Response.json({ ok: false, error: "Watchman is temporarily paused for maintenance." }, { status: 503 });
+  }
 
   const startedAt = new Date();
   const deadline = startedAt.getTime() + 55_000;
