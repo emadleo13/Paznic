@@ -1,6 +1,6 @@
 # Paznic
 
-**Passive website health and security checks, translated into clear next steps.**
+**Non-invasive external website health and security checks, translated into clear next steps.**
 
 Small businesses and web agencies often discover a broken website, an expiring certificate, weak browser security settings, or email-spoofing gaps only after visitors or customers notice. Paznic checks externally visible signals, turns issues into prioritized findings, and explains what an owner or developer can do next.
 
@@ -10,7 +10,7 @@ Paznic is designed for website owners who need a practical external health and s
 
 ## See the product
 
-The screenshots below are genuine captures from the Paznic Preview interface. Account and domain identifiers have been redacted; time-sensitive certificate values are omitted. Technical readings are point-in-time examples, not current measurements.
+The screenshots below are sanitized screenshots from the Paznic Preview interface. Account and domain identifiers have been redacted; time-sensitive certificate values are omitted. Technical readings are point-in-time examples, not current measurements.
 
 ![Paznic site dashboard](docs/media/paznic-dashboard.png)
 
@@ -51,16 +51,16 @@ Email alerts for urgent changes are supported when the Resend integration is con
 
 Paznic has two deliberately different scan paths:
 
-1. **Public, no-sign-up check:** runs four passive check families (availability, SSL/TLS, security headers, and email-domain DNS). The public result exposes a score and issue counts—not a detailed map of findings—and is rate-limited.
+1. **Public, no-sign-up check:** runs four non-invasive check families (availability, SSL/TLS, security headers, and email-domain DNS). The public result exposes a score and issue counts—not a detailed map of findings—and is rate-limited.
 2. **Verified-site scans:** a signed-in owner first proves control of the domain using a DNS record or a verification file. The authenticated scan can then show the site's detailed findings and technical evidence. CMS version checks are available on supported plan configurations.
 
 ## Safety boundaries
 
-Paznic is passive by design. It does not attempt to exploit vulnerabilities, brute-force credentials, log in to a customer website, access private application areas, or change website configuration.
+Paznic is non-invasive by design. It does not attempt to exploit vulnerabilities, brute-force credentials, log in to a customer website, access private application areas, or change website configuration.
 
 Outbound HTTP and TLS destinations are restricted to public IP addresses. DNS results are validated and pinned for the connection, redirect destinations are revalidated, and the scanner only uses standard HTTP/HTTPS ports. Scan only domains you own or are explicitly authorized to assess.
 
-A passive external assessment cannot prove that a website is completely secure. It does not replace penetration testing, source-code review, authenticated application testing, malware analysis, or infrastructure review.
+A non-invasive external assessment cannot prove that a website is completely secure. It does not replace penetration testing, source-code review, authenticated application testing, malware analysis, or infrastructure review.
 
 ## Architecture
 

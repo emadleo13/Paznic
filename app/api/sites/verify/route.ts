@@ -11,7 +11,7 @@
  * Node runtime: node:dns lookups + the scan's node:tls/node:dns checks.
  */
 
-import { runVerification } from "@/lib/verification";
+import { parseVerificationToken, runVerification } from "@/lib/verification";
 import { scanSiteOnDemand } from "@/lib/agents/sentinel";
 import { log } from "@/lib/logger";
 
@@ -23,15 +23,20 @@ export async function POST(req: Request): Promise<Response> {
   // Verification can take a while (DNS, then the file); the welcome scan's AI
   // call only gets what is left of the 60s function budget.
   const deadline = Date.now() + 55_000;
-  let body: { token?: string };
+  let body: unknown;
   try {
     body = await req.json();
   } catch {
     return Response.json({ ok: false, reason: "invalid JSON body" }, { status: 400 });
   }
 
-  const token = body.token?.trim();
-  if (!token) return Response.json({ ok: false, reason: "token is required" }, { status: 400 });
+  const token = parseVerificationToken(body);
+  if (!token) {
+    return Response.json(
+      { ok: false, reason: "token must be a 48-character hexadecimal string" },
+      { status: 400 },
+    );
+  }
 
   const result = await runVerification(token);
   if (!result.ok) return Response.json(result, { status: 400 });

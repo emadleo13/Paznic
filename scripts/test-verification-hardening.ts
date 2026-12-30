@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import {
   isPendingVerification,
   isValidVerificationFileResponse,
+  parseVerificationToken,
 } from "../lib/verification";
 import { rawHttpWithDependencies } from "../lib/checks/http";
 
@@ -18,6 +19,27 @@ async function main(): Promise<void> {
   assert.equal(isPendingVerification("pending", past, now), false);
   assert.equal(isPendingVerification("pending", new Date(now).toISOString(), now), false);
   assert.equal(isPendingVerification("pending", "not-a-date", now), false);
+
+  const requestToken = "b".repeat(48);
+
+  assert.equal(parseVerificationToken({ token: requestToken }), requestToken);
+  assert.equal(parseVerificationToken({ token: ` ${requestToken} ` }), requestToken);
+
+  for (const invalidBody of [
+    null,
+    undefined,
+    [],
+    "not-an-object",
+    {},
+    { token: null },
+    { token: 123 },
+    { token: true },
+    { token: "" },
+    { token: "a".repeat(47) },
+    { token: "g".repeat(48) },
+  ]) {
+    assert.equal(parseVerificationToken(invalidBody), null);
+  }
 
   const token = "a".repeat(48);
   const expectedUrl = "https://example.com/.well-known/paznic-verification.txt";
