@@ -7,6 +7,8 @@ import { SEVERITY_EMOJI } from "@/lib/severity";
 import { VerifyPanel } from "./verify-panel";
 import { ScanButton } from "./scan-button";
 import { RemoveSiteButton } from "./remove-site-button";
+import { PLANS } from "@/lib/plans";
+import type { PlanTier } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -39,7 +41,7 @@ function fmt(iso: string | null): string {
   return iso ? new Date(iso).toLocaleString() : "—";
 }
 
-function FindingCard({ f }: { f: Finding }) {
+function FindingCard({ f, notCheckedByLatestCoverage = false }: { f: Finding; notCheckedByLatestCoverage?: boolean }) {
   const resolved = f.state === "resolved";
   return (
     <div style={{ ...card, opacity: resolved ? 0.55 : 1 }}>
@@ -57,12 +59,18 @@ function FindingCard({ f }: { f: Finding }) {
             color: colors.faint,
           }}
         >
-          {resolved ? "resolved" : f.state} · {f.check_type}
+          {notCheckedByLatestCoverage ? "not checked in latest coverage" : resolved ? "resolved" : f.state} · {f.check_type}
         </span>
       </div>
 
       {f.ai_explanation ? (
         <p style={{ color: colors.muted, fontSize: 14, marginBottom: 8 }}>{f.ai_explanation}</p>
+      ) : null}
+
+      {notCheckedByLatestCoverage ? (
+        <p style={{ color: colors.faint, fontSize: 12, margin: "8px 0 0" }}>
+          Last observed: {fmt(f.last_seen_at)}. This check was not included in the latest completed scan or is not part of the current plan, so its present status is unknown.
+        </p>
       ) : null}
 
       {(f.ai_remediation ?? f.remediation) ? (
@@ -101,6 +109,10 @@ export default async function SiteDetailPage({
     status: string;
   };
 
+  const { data: accountData } = await supabase.from("accounts").select("plan").maybeSingle();
+  const planValue = (accountData as { plan?: string } | null)?.plan;
+  const currentPlan: PlanTier = planValue === "starter" || planValue === "pro" ? planValue : "free";
+
   const { data: findingsData } = await supabase
     .from("findings")
     .select(
@@ -110,12 +122,6 @@ export default async function SiteDetailPage({
     .order("last_seen_at", { ascending: false });
   const allFindings = (findingsData ?? []) as Finding[];
 
-  const rank: Record<Severity, number> = { red: 2, yellow: 1, green: 0 };
-  const current = allFindings
-    .filter((f) => f.state !== "resolved" && f.severity !== "green")
-    .sort((a, b) => rank[b.severity] - rank[a.severity]);
-  const resolved = allFindings.filter((f) => f.state === "resolved");
-
   const { data: scansData } = await supabase
     .from("scans")
     .select("id, status, score, started_at, checks_run")
@@ -123,6 +129,37 @@ export default async function SiteDetailPage({
     .order("started_at", { ascending: false })
     .limit(8);
   const scans = (scansData ?? []) as Scan[];
+  const { data: latestCompletedScanData, error: latestCompletedScanError } =
+    await supabase
+      .from("scans")
+      .select("id, status, score, started_at, checks_run")
+      .eq("site_id", site.id)
+      .eq("status", "completed")
+      .order("started_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+  if (latestCompletedScanError) {
+    throw new Error(
+      `Latest completed scan lookup failed: ${latestCompletedScanError.message}`
+    );
+  }
+
+  const latestCompletedScan = (latestCompletedScanData ?? null) as Scan | null;
+  const completedScanChecks = new Set(latestCompletedScan?.checks_run ?? []);
+  const monitoredChecks = new Set<string>(
+    PLANS[currentPlan].checks.filter((check) => completedScanChecks.has(check)),
+  );
+
+  const rank: Record<Severity, number> = { red: 2, yellow: 1, green: 0 };
+  const openFindings = allFindings.filter((f) => f.state !== "resolved" && f.severity !== "green");
+  const current = openFindings
+    .filter((finding) => monitoredChecks.has(finding.check_type))
+    .sort((a, b) => rank[b.severity] - rank[a.severity]);
+  const notCheckedByLatestCoverage = openFindings
+    .filter((finding) => !monitoredChecks.has(finding.check_type))
+    .sort((a, b) => rank[b.severity] - rank[a.severity]);
+  const resolved = allFindings.filter((f) => f.state === "resolved");
 
   // Unverified → the code to show. ensureVerificationToken creates one if the
   // site has none and renews an expired one (same token, so a DNS record the
@@ -186,7 +223,11 @@ export default async function SiteDetailPage({
               Current issues {current.length ? `(${current.length})` : ""}
             </h2>
             {current.length === 0 ? (
-              <p style={{ color: colors.green }}>🟢 No open issues. Everything looks healthy.</p>
+              <p style={{ color: colors.green }}>
+                {latestCompletedScan
+                  ? "No open issues were found in the checks included in the latest completed scan."
+                  : "No completed scan is available yet."}
+              </p>
             ) : (
               <div style={{ display: "grid", gap: 12 }}>
                 {current.map((f) => (
@@ -195,6 +236,22 @@ export default async function SiteDetailPage({
               </div>
             )}
           </section>
+
+          {notCheckedByLatestCoverage.length > 0 ? (
+            <section style={{ marginTop: 28 }}>
+              <h2 style={{ fontSize: 18 }}>
+                Previously detected — not checked in latest coverage ({notCheckedByLatestCoverage.length})
+              </h2>
+              <p style={{ color: colors.muted, fontSize: 13 }}>
+                These findings were observed in an earlier scan, but their check was not included in the latest completed scan and current plan coverage. Their present status is unknown until that check is run again.
+              </p>
+              <div style={{ display: "grid", gap: 12 }}>
+                {notCheckedByLatestCoverage.map((f) => (
+                  <FindingCard key={f.id} f={f} notCheckedByLatestCoverage />
+                ))}
+              </div>
+            </section>
+          ) : null}
 
           {resolved.length > 0 ? (
             <section style={{ marginTop: 28 }}>

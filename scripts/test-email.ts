@@ -52,6 +52,7 @@ function finding(over: Partial<Finding>): Finding {
     id: crypto.randomUUID(),
     site_id: site.id,
     scan_id: site.id,
+    row_version: 1,
     check_type: "ssl",
     fingerprint: "sample",
     severity: "red",

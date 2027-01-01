@@ -38,8 +38,10 @@ export async function GET(req: Request): Promise<Response> {
     return Response.json({
       ok: true,
       tier,
-      scanned: outcomes.length,
+      scanned: outcomes.filter((outcome) => outcome.status !== "rejected").length,
+      rejected: outcomes.filter((outcome) => outcome.status === "rejected").length,
       failed: outcomes.filter((o) => o.status === "failed").length,
+      indeterminate: outcomes.filter((o) => o.status === "indeterminate").length,
       outcomes,
     });
   } catch (err) {

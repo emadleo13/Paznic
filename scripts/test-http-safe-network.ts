@@ -5,6 +5,7 @@
  *   npm test
  */
 
+import { EventEmitter } from "node:events";
 import {
   rawHttpWithDependencies,
   type RawHttpDependencies,
@@ -210,6 +211,52 @@ async function main() {
     check("retry preserves Node's default trusted CA set", retryCa?.includes(getDefaultTrustedCaCertificates()[0]), true);
     check("repaired HTTPS probe succeeds", result.ok, true);
     check("repaired response body is preserved", result.body, "repaired response");
+  }
+
+  console.log("\nrawHttp cancellation destroys every pending pinned connection-probe socket");
+  {
+    const controller = new AbortController();
+    let socketCount = 0;
+    let destroyedCount = 0;
+    let notifySocketsReady!: () => void;
+    const socketsReady = new Promise<void>((resolve) => { notifySocketsReady = resolve; });
+
+    const connectProbe = (() => {
+      socketCount++;
+      const socket = new EventEmitter() as unknown as import("node:net").Socket;
+      (socket as unknown as { setTimeout: (ms: number) => unknown }).setTimeout = () => socket;
+      (socket as unknown as { destroy: () => unknown }).destroy = () => {
+        destroyedCount++;
+        return socket;
+      };
+      if (socketCount === 2) notifySocketsReady();
+      return socket;
+    }) as NonNullable<RawHttpDependencies["connectProbe"]>;
+
+    const deps: RawHttpDependencies = {
+      resolveTarget: (hostname) => resolvePublicTarget(hostname, async () => [
+        { address: "93.184.216.34", family: 4 },
+        { address: "1.1.1.1", family: 4 },
+      ]),
+      request: async () => {
+        throw Object.assign(new Error("synthetic request timeout"), { code: "ETIMEDOUT" });
+      },
+      connectProbe,
+    };
+
+    const pending = rawHttpWithDependencies(
+      "https://probe-cancel.example/",
+      1_000,
+      deps,
+      { signal: controller.signal },
+    );
+    await socketsReady;
+    controller.abort(new Error("test probe cancellation"));
+
+    let rejected = false;
+    await pending.then(() => undefined, () => { rejected = true; });
+    check("aborted connection probe rejects the HTTP operation", rejected, true);
+    check("all pending pinned sockets are destroyed", destroyedCount, 2);
   }
 
   console.log(failures === 0 ? "\nAll tests passed.\n" : `\n${failures} test(s) FAILED.\n`);

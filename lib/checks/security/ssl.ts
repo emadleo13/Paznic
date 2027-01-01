@@ -16,9 +16,22 @@ import {
   resolvePublicTarget,
   type PinnedTarget,
 } from "../safe-network";
+import { awaitWithAbort, throwIfAborted } from "../../scan-lease-heartbeat";
+
+export type CertificateFailureKind =
+  | "dns_not_found"
+  | "dns_inconclusive"
+  | "outbound_policy_blocked"
+  | "connection_refused"
+  | "network_inconclusive"
+  | "tls_protocol_error"
+  | "tls_handshake_inconclusive"
+  | "no_peer_certificate";
 
 export interface CertInfo {
   ok: boolean;
+  /** Present only when the certificate could not be collected. */
+  failureKind?: CertificateFailureKind | null;
   /** Whether the OS trust store authorised the chain. */
   authorized: boolean;
   authorizationError: string | null;
@@ -37,7 +50,7 @@ export interface CertInfo {
   error: string | null;
 }
 
-export type CertFetcher = (host: string, port?: number) => Promise<CertInfo>;
+export type CertFetcher = (host: string, port?: number, options?: { signal?: AbortSignal }) => Promise<CertInfo>;
 
 const TIMEOUT_MS = 10_000;
 const DNS_TIMEOUT_MS = 5_000;
@@ -53,14 +66,15 @@ export interface CertificateFetcherDependencies {
   /** Injectable connector used to verify that TLS receives the pinned lookup. */
   connect?: typeof tls.connect;
   /** Injectable AIA repair path used by deterministic tests. */
-  completeChain?: (host: string, port: number, target: PinnedTarget) => Promise<string[] | null>;
+  completeChain?: (host: string, port: number, target: PinnedTarget, signal?: AbortSignal) => Promise<string[] | null>;
   /** DNS deadline; primarily injectable so timeout behavior can be tested quickly. */
   dnsTimeoutMs?: number;
 }
 
-function failedCertificate(error: string): CertInfo {
+function failedCertificate(error: string, failureKind: CertificateFailureKind = "network_inconclusive"): CertInfo {
   return {
     ok: false,
+    failureKind,
     authorized: false,
     authorizationError: null,
     subjectCN: null,
@@ -77,6 +91,65 @@ function failedCertificate(error: string): CertInfo {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function errorCode(error: unknown): string | null {
+  if (typeof error !== "object" || error === null || !("code" in error)) return null;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" ? code.toUpperCase() : null;
+}
+
+/**
+ * Classify collection failures conservatively. Only an explicit refusal or a
+ * TLS protocol/certificate-endpoint failure is a confirmed HTTPS defect.
+ * DNS/network timeouts and safety-policy blocks are inconclusive, not proof
+ * that a site's certificate is invalid or that HTTPS is down.
+ */
+export function classifyCertificateFailure(
+  error: unknown,
+  phase: "dns" | "tls",
+  tcpConnected = false,
+): CertificateFailureKind {
+  const code = errorCode(error);
+  const message = errorMessage(error).toLowerCase();
+
+  if (phase === "dns" && /hostname did not resolve to an address/.test(message)) {
+    // The safe resolver uses ERR_UNSAFE_OUTBOUND_TARGET for an empty DNS
+    // answer set too. Distinguish that from a resolved private/mixed target.
+    return "dns_not_found";
+  }
+
+  if (code === "ERR_UNSAFE_OUTBOUND_TARGET" || /non-public address|outbound hostname|outbound destination is not permitted|private address|mixed public\/private/.test(message)) {
+    return "outbound_policy_blocked";
+  }
+
+  if (phase === "dns") {
+    if (["ENOTFOUND", "ENODATA", "EAI_NODATA", "ENONAME"].includes(code ?? "")) {
+      return "dns_not_found";
+    }
+    return "dns_inconclusive";
+  }
+
+  // Some injected/legacy CertFetcher implementations preserve only Node's
+  // error message and omit the structured `code` property. ECONNREFUSED is
+  // still an explicit TCP refusal in that form, so retain the confirmed
+  // HTTPS-endpoint diagnosis instead of downgrading it to inconclusive.
+  if (code === "ECONNREFUSED" || /\beconnrefused\b|connection refused/.test(message)) {
+    return "connection_refused";
+  }
+  if (
+    code === "EPROTO" ||
+    code?.startsWith("ERR_SSL_") ||
+    code?.startsWith("ERR_TLS_") ||
+    /wrong version number|unsupported protocol|no shared cipher|no ciphers available|alert protocol version|tls handshake failure/.test(message)
+  ) {
+    return "tls_protocol_error";
+  }
+  if (/no peer certificate presented/.test(message)) return "no_peer_certificate";
+  if (/timeout|timed out/.test(message)) {
+    return tcpConnected ? "tls_handshake_inconclusive" : "network_inconclusive";
+  }
+  return "network_inconclusive";
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
@@ -105,46 +178,75 @@ export function createCertificateFetcher(
 ): CertFetcher {
   const resolveTarget = dependencies.resolveTarget ?? resolvePublicTarget;
   const connect = dependencies.connect ?? tls.connect;
-  const repairChain = dependencies.completeChain ?? completeChain;
+  const repairChain: NonNullable<CertificateFetcherDependencies["completeChain"]> =
+    dependencies.completeChain ?? ((host, port, target, signal) => completeChain(host, port, target, undefined, signal));
   const dnsTimeoutMs = dependencies.dnsTimeoutMs ?? DNS_TIMEOUT_MS;
 
-  return async (host, port = ALLOWED_TLS_PORT): Promise<CertInfo> => {
+  return async (host, port = ALLOWED_TLS_PORT, options = {}): Promise<CertInfo> => {
+    throwIfAborted(options.signal);
     if (port !== ALLOWED_TLS_PORT) {
       return failedCertificate(`TLS checks are restricted to port ${ALLOWED_TLS_PORT}`);
     }
 
     let target: PinnedTarget;
     try {
-      target = await withTimeout(resolveTarget(host), dnsTimeoutMs);
+      target = await withTimeout(awaitWithAbort(resolveTarget(host), options.signal), dnsTimeoutMs);
     } catch (error) {
-      return failedCertificate(errorMessage(error));
+      throwIfAborted(options.signal);
+      return failedCertificate(errorMessage(error), classifyCertificateFailure(error, "dns"));
     }
 
-    return new Promise<CertInfo>((resolve) => {
+    // The signal may abort in the same turn that DNS resolution completes.
+    // Check again before opening the TLS socket.
+    throwIfAborted(options.signal);
+
+    return new Promise<CertInfo>((resolve, reject) => {
       let settled = false;
       let socket: tls.TLSSocket | null = null;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
       let handshakeComplete = false;
+      let tcpConnected = false;
 
       const done = (info: CertInfo) => {
         if (settled) return;
         settled = true;
+        options.signal?.removeEventListener("abort", onAbort);
         if (timer) clearTimeout(timer);
         if (handshakeTimer) clearTimeout(handshakeTimer);
         socket?.destroy();
         resolve(info);
       };
 
-      const fail = (error: string) => done(failedCertificate(error));
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        options.signal?.removeEventListener("abort", onAbort);
+        if (timer) clearTimeout(timer);
+        if (handshakeTimer) clearTimeout(handshakeTimer);
+        socket?.destroy();
+        reject(options.signal?.reason instanceof Error ? options.signal.reason : new Error("TLS check cancelled"));
+      };
+
+      const fail = (error: unknown, failureKind?: CertificateFailureKind) =>
+        done(failedCertificate(
+          errorMessage(error),
+          failureKind ?? classifyCertificateFailure(error, "tls", tcpConnected),
+        ));
 
       // Allow the initial handshake plus the bounded AIA chain-repair budget.
       timer = setTimeout(
-        () => fail(`TLS handshake and chain-repair timeout after ${TIMEOUT_MS + AIA_TOTAL_TIMEOUT_MS}ms`),
+        () => fail(
+          `TLS handshake and chain-repair timeout after ${TIMEOUT_MS + AIA_TOTAL_TIMEOUT_MS}ms`,
+          "tls_handshake_inconclusive",
+        ),
         TIMEOUT_MS + AIA_TOTAL_TIMEOUT_MS,
       );
       handshakeTimer = setTimeout(
-        () => fail(`TLS handshake timeout after ${TIMEOUT_MS}ms`),
+        () => fail(
+          `TLS handshake timeout after ${TIMEOUT_MS}ms`,
+          tcpConnected ? "tls_handshake_inconclusive" : "network_inconclusive",
+        ),
         TIMEOUT_MS,
       );
 
@@ -168,7 +270,7 @@ export function createCertificateFetcher(
             void (async () => {
               const cert = socket!.getPeerCertificate();
               if (!cert || Object.keys(cert).length === 0) {
-                fail("no peer certificate presented");
+                fail("no peer certificate presented", "no_peer_certificate");
                 return;
               }
               // We have copied the peer certificate. Close the first socket now;
@@ -204,6 +306,7 @@ export function createCertificateFetcher(
                 altNames: dnsNames(cert.subjectaltname),
                 chainCompleted: false,
                 error: null,
+                failureKind: null,
               };
 
               // Only issuer-chain errors qualify. Hostname mismatches, expired
@@ -215,13 +318,15 @@ export function createCertificateFetcher(
                 INCOMPLETE_CHAIN_ERRORS.has(authorizationError)
               ) {
                 try {
-                  const extra = await repairChain(target.hostname, port, target);
+                  const extra = await awaitWithAbort(repairChain(target.hostname, port, target, options.signal), options.signal);
+                  throwIfAborted(options.signal);
                   if (extra !== null) {
                     info.authorized = true;
                     info.authorizationError = null;
                     info.chainCompleted = extra.length > 0;
                   }
                 } catch {
+                  throwIfAborted(options.signal);
                   // Keep the original certificate diagnosis if chain repair fails.
                 }
               }
@@ -230,12 +335,17 @@ export function createCertificateFetcher(
             })().catch((error: unknown) => fail(errorMessage(error)));
           },
         );
+        socket.once("connect", () => {
+          tcpConnected = true;
+        });
         socket.on("error", (err) => {
-          if (!handshakeComplete) fail(err.message);
+          if (!handshakeComplete) fail(err);
         });
       } catch (error) {
-        fail(errorMessage(error));
+        fail(error);
       }
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      if (options.signal?.aborted) onAbort();
     });
   };
 }
@@ -261,19 +371,47 @@ export function dnsNames(subjectAltName: string | undefined): string[] {
 export async function runSsl(
   site: Site,
   fetcher: CertFetcher = fetchCertificate,
+  options: { signal?: AbortSignal } = {},
 ): Promise<RawFinding[]> {
-  const cert = await fetcher(site.domain);
+  throwIfAborted(options.signal);
+  const cert = await fetcher(site.domain, undefined, options);
+  throwIfAborted(options.signal);
 
   if (!cert.ok) {
+    const failureKind = cert.failureKind ?? classifyCertificateFailure(cert.error ?? "Unknown certificate collection failure", "tls");
+    const confirmedHttpsFailure = [
+      "connection_refused",
+      "tls_protocol_error",
+      "no_peer_certificate",
+    ].includes(failureKind);
+
+    const remediation = failureKind === "connection_refused"
+      ? "The domain resolved, but no service accepted a connection on HTTPS port 443. Check the web server listener, firewall, reverse proxy and HTTPS configuration."
+      : failureKind === "tls_protocol_error"
+        ? "The HTTPS endpoint rejected TLS negotiation. Configure a supported TLS protocol and cipher suite, then verify the server's TLS configuration."
+        : failureKind === "no_peer_certificate"
+          ? "The HTTPS endpoint did not present a server certificate. Install and configure a certificate for this hostname on the web server or reverse proxy."
+          : failureKind === "dns_not_found"
+            ? "DNS did not resolve this hostname during the scan. Verify its A, AAAA or CNAME records. The certificate status cannot be assessed until the hostname resolves."
+            : failureKind === "outbound_policy_blocked"
+              ? "Paznic did not connect because the resolved destination did not satisfy its public-network safety rules. This is not a certificate diagnosis; verify that the domain points to the intended public hosting address."
+              : "Paznic could not complete the HTTPS assessment because DNS or the network did not provide a conclusive response. Retry the scan; this result does not establish that the certificate is invalid or that HTTPS is unavailable.";
+
     return [
       {
         check_type: "ssl",
         fingerprint: "ssl:unreachable",
-        severity: "red",
-        title: `Could not establish an HTTPS connection (${cert.error})`,
-        evidence: { domain: site.domain, error: cert.error },
-        remediation:
-          "Visitors cannot reach your site over HTTPS. Check that the server listens on port 443 and that a certificate is installed.",
+        severity: confirmedHttpsFailure ? "red" : "yellow",
+        title: confirmedHttpsFailure
+          ? `HTTPS endpoint failure (${cert.error ?? failureKind})`
+          : `HTTPS certificate status could not be verified (${cert.error ?? failureKind})`,
+        evidence: {
+          domain: site.domain,
+          error: cert.error,
+          failure_kind: failureKind,
+          assessment: confirmedHttpsFailure ? "confirmed_https_failure" : "inconclusive",
+        },
+        remediation,
       },
     ];
   }

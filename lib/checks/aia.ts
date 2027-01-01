@@ -86,12 +86,13 @@ export interface AiaTransportDependencies {
 }
 
 export interface AiaTransport {
-  fetchIssuerCertificate(url: string): Promise<X509Certificate | null>;
+  fetchIssuerCertificate(url: string, signal?: AbortSignal): Promise<X509Certificate | null>;
   completeChain(
     host: string,
     port?: number,
     pinnedTarget?: PinnedTarget,
     budgetMs?: number,
+    signal?: AbortSignal,
   ): Promise<string[] | null>;
 }
 
@@ -107,22 +108,66 @@ function positiveTimeout(value: number | undefined, fallback: number): number {
     : fallback;
 }
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+function abortError(signal?: AbortSignal): Error {
+  const reason = signal?.reason;
+  if (reason instanceof Error) return reason;
+  const error = new Error(typeof reason === "string" && reason ? reason : "Operation aborted");
+  error.name = "AbortError";
+  return error;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw abortError(signal);
+}
+
+function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  throwIfAborted(signal);
   if (timeoutMs <= 0) {
     return Promise.reject(Object.assign(new Error(`${label} deadline exceeded`), { code: "ETIMEDOUT" }));
   }
+
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(Object.assign(new Error(`${label} timeout after ${timeoutMs}ms`), { code: "ETIMEDOUT" })),
-      timeoutMs,
-    );
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(abortError(signal));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+
+    timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(Object.assign(new Error(`${label} timeout after ${timeoutMs}ms`), { code: "ETIMEDOUT" }));
+    }, timeoutMs);
+
     promise.then(
       (value) => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        cleanup();
         resolve(value);
       },
       (error: unknown) => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        cleanup();
         reject(error);
       },
     );
@@ -210,10 +255,15 @@ export function createAiaTransport(dependencies: AiaTransportDependencies = {}):
   const dnsTimeoutMs = positiveTimeout(dependencies.dnsTimeoutMs, OPERATION_TIMEOUT_MS);
   const requestTimeoutMs = positiveTimeout(dependencies.requestTimeoutMs, OPERATION_TIMEOUT_MS);
   const totalTimeoutMs = positiveTimeout(dependencies.totalTimeoutMs, DEFAULT_TOTAL_TIMEOUT_MS);
-  const cache = new Map<string, { at: number; value: Promise<string[] | null> }>();
+  // Cache only settled results. In-flight work is never shared across callers,
+  // so aborting one scan cannot cancel another scan's chain repair.
+  const cache = new Map<string, { at: number; value: string[] | null }>();
 
-  async function fetchIssuerCertificate(url: string): Promise<X509Certificate | null> {
-    return fetchIssuerCertificateWithBudget(url, requestTimeoutMs);
+  async function fetchIssuerCertificate(
+    url: string,
+    signal?: AbortSignal,
+  ): Promise<X509Certificate | null> {
+    return fetchIssuerCertificateWithBudget(url, requestTimeoutMs, signal);
   }
 
   function handshake(
@@ -221,24 +271,43 @@ export function createAiaTransport(dependencies: AiaTransportDependencies = {}):
     port: number,
     ca: string[] | undefined,
     budgetMs: number,
+    signal?: AbortSignal,
   ): Promise<Handshake> {
+    if (signal?.aborted) return Promise.reject(abortError(signal));
     if (port !== 443 || budgetMs <= 0) {
       return Promise.resolve({ authorized: false, error: port !== 443 ? "unsupported TLS port" : "timeout", peer: null });
     }
 
     const timeoutMs = Math.max(1, Math.min(requestTimeoutMs, budgetMs));
-    return new Promise<Handshake>((resolve) => {
+    return new Promise<Handshake>((resolve, reject) => {
       let settled = false;
       let socket: tls.TLSSocket | null = null;
       let timer: ReturnType<typeof setTimeout> | undefined;
 
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+      };
       const settle = (result: Handshake) => {
         if (settled) return;
         settled = true;
-        if (timer) clearTimeout(timer);
+        cleanup();
         socket?.destroy();
         resolve(result);
       };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        socket?.destroy();
+        reject(abortError(signal));
+      };
+
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
 
       timer = setTimeout(
         () => settle({ authorized: false, error: "timeout", peer: null }),
@@ -256,7 +325,7 @@ export function createAiaTransport(dependencies: AiaTransportDependencies = {}):
             ...(ca ? { ca } : {}),
           },
           () => {
-            if (!socket) return;
+            if (!socket || settled) return;
             const peer = socket.getPeerCertificate(true);
             const usablePeer = peer && Object.keys(peer).length > 0 ? peer : null;
             let identityError: Error | undefined;
@@ -311,9 +380,12 @@ export function createAiaTransport(dependencies: AiaTransportDependencies = {}):
     pinned: PinnedTarget,
     port: number,
     deadline: number,
+    signal?: AbortSignal,
   ): Promise<string[] | null> {
+    throwIfAborted(signal);
     const remaining = () => Math.max(0, deadline - Date.now());
-    const first = await handshake(pinned, port, undefined, remaining());
+    const first = await handshake(pinned, port, undefined, remaining(), signal);
+    throwIfAborted(signal);
     if (first.authorized) return [];
     if (!first.peer || !first.error || !INCOMPLETE_CHAIN_ERRORS.has(first.error)) return null;
 
@@ -321,15 +393,25 @@ export function createAiaTransport(dependencies: AiaTransportDependencies = {}):
     const extra: string[] = [];
 
     for (let hop = 0; top && hop < MAX_HOPS && remaining() > 0; hop++) {
+      throwIfAborted(signal);
       let issuer: X509Certificate | null = null;
       for (const url of caIssuerUrls(top)) {
-        issuer = await fetchIssuerCertificateWithBudget(url, remaining());
+        throwIfAborted(signal);
+        issuer = await fetchIssuerCertificateWithBudget(url, remaining(), signal);
+        throwIfAborted(signal);
         if (issuer) break;
       }
       if (!issuer || !usableIntermediate(issuer) || remaining() <= 0) return null;
 
       extra.push(issuer.toString());
-      const retry = await handshake(pinned, port, [...getDefaultTrustedCaCertificates(), ...extra], remaining());
+      const retry = await handshake(
+        pinned,
+        port,
+        [...getDefaultTrustedCaCertificates(), ...extra],
+        remaining(),
+        signal,
+      );
+      throwIfAborted(signal);
       if (retry.authorized) return extra;
       top = issuer;
     }
@@ -339,7 +421,9 @@ export function createAiaTransport(dependencies: AiaTransportDependencies = {}):
   async function fetchIssuerCertificateWithBudget(
     url: string,
     budgetMs: number,
+    signal?: AbortSignal,
   ): Promise<X509Certificate | null> {
+    throwIfAborted(signal);
     const target = parseIssuerUrl(url);
     if (!target || budgetMs <= 0) return null;
     const deadline = Date.now() + budgetMs;
@@ -352,28 +436,50 @@ export function createAiaTransport(dependencies: AiaTransportDependencies = {}):
         resolveTarget(target.hostname),
         dnsBudgetMs,
         "AIA DNS resolution",
+        signal,
       );
     } catch {
+      throwIfAborted(signal);
       return null;
     }
+    throwIfAborted(signal);
     if (!validPinnedTarget(target.hostname, pinned)) return null;
 
-    return new Promise<X509Certificate | null>((resolve) => {
+    return new Promise<X509Certificate | null>((resolve, reject) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let request: ClientRequest | null = null;
+      let activeResponse: IncomingMessage | null = null;
       const requestBudgetMs = Math.floor(Math.min(requestTimeoutMs, deadline - Date.now()));
       if (requestBudgetMs <= 0) {
         resolve(null);
         return;
       }
 
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+      };
       const settle = (value: X509Certificate | null) => {
         if (settled) return;
         settled = true;
-        if (timer) clearTimeout(timer);
+        cleanup();
         resolve(value);
       };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        activeResponse?.destroy();
+        request?.destroy();
+        reject(abortError(signal));
+      };
+
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
 
       const options: HttpsRequestOptions = {
         timeout: requestBudgetMs,
@@ -387,6 +493,11 @@ export function createAiaTransport(dependencies: AiaTransportDependencies = {}):
 
       try {
         request = get(target, options, (response) => {
+          activeResponse = response;
+          if (settled) {
+            response.destroy();
+            return;
+          }
           if (response.statusCode !== 200) {
             response.resume();
             settle(null);
@@ -425,6 +536,7 @@ export function createAiaTransport(dependencies: AiaTransportDependencies = {}):
 
       timer = setTimeout(() => {
         request?.destroy();
+        activeResponse?.destroy();
         settle(null);
       }, requestBudgetMs);
       request.once("error", () => settle(null));
@@ -436,7 +548,9 @@ export function createAiaTransport(dependencies: AiaTransportDependencies = {}):
     port = 443,
     suppliedTarget?: PinnedTarget,
     budgetMs = totalTimeoutMs,
+    signal?: AbortSignal,
   ): Promise<string[] | null> {
+    throwIfAborted(signal);
     if (port !== 443 || budgetMs <= 0) return null;
 
     const operationBudgetMs = Math.min(totalTimeoutMs, budgetMs);
@@ -453,12 +567,15 @@ export function createAiaTransport(dependencies: AiaTransportDependencies = {}):
           resolveTarget(host),
           dnsBudgetMs,
           "AIA DNS resolution",
+          signal,
         );
       } catch {
+        throwIfAborted(signal);
         return null;
       }
-      if (!validPinnedTarget(host, pinned)) return null;
     }
+    throwIfAborted(signal);
+    if (!validPinnedTarget(host, pinned)) return null;
 
     const addresses = (pinned.addresses ?? [{ address: pinned.address, family: pinned.family }])
       .map((record) => `${record.family}:${record.address}`)
@@ -472,7 +589,12 @@ export function createAiaTransport(dependencies: AiaTransportDependencies = {}):
       if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.value;
     }
 
-    const value = discover(pinned, port, deadline).catch(() => null);
+    // Do not cache or share in-flight promises: each caller owns its cancellation.
+    const value = await discover(pinned, port, deadline, signal).catch(() => {
+      throwIfAborted(signal);
+      return null;
+    });
+    throwIfAborted(signal);
     if (cacheable) cache.set(key, { at: Date.now(), value });
     return value;
   }

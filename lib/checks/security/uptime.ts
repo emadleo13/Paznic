@@ -23,7 +23,49 @@ const TLS_ERROR_CODES = new Set([
   "ERR_TLS_CERT_ALTNAME_INVALID",
 ]);
 
-export function runUptime(site: Site, probe: HttpProbe): RawFinding[] {
+export function runUptime(
+  site: Site,
+  probe: HttpProbe,
+  originalHttpsFailure?: HttpProbe | null,
+): RawFinding[] {
+  // An HTTPS endpoint can fail while the same host still serves plain HTTP.
+  // Do not call that host unreachable: report the transport downgrade clearly.
+  if (probe.ok && probe.status !== null && probe.status < 400 && originalHttpsFailure && new URL(probe.url).protocol === "http:") {
+    return [
+      {
+        check_type: "uptime",
+        fingerprint: "uptime:https_unavailable",
+        severity: "yellow",
+        title: "The site responds over HTTP, but its HTTPS endpoint could not be reached",
+        evidence: {
+          http_url: probe.url,
+          http_status: probe.status,
+          status: probe.status,
+          https_url: site.url,
+          https_error: originalHttpsFailure.error,
+        },
+        remediation:
+          "Configure a valid HTTPS endpoint on port 443 and redirect visitors from HTTP to HTTPS only after the certificate is valid.",
+      },
+    ];
+  }
+
+  // A working HTTPS connection that redirects to HTTP is an explicit downgrade,
+  // not a normal successful homepage response.
+  if (probe.ok && probe.status !== null && !originalHttpsFailure && new URL(site.url).protocol === "https:" && new URL(probe.url).protocol === "http:") {
+    return [
+      {
+        check_type: "uptime",
+        fingerprint: "uptime:https_downgrade",
+        severity: "red",
+        title: "The HTTPS homepage redirects visitors to insecure HTTP",
+        evidence: { initial_url: site.url, final_url: probe.url, status: probe.status },
+        remediation:
+          "Remove the HTTPS-to-HTTP redirect. Keep the site on HTTPS and redirect HTTP requests to the HTTPS URL instead.",
+      },
+    ];
+  }
+
   if (!probe.ok || probe.status === null) {
     if (probe.error && TLS_ERROR_CODES.has(probe.error)) {
       return [

@@ -49,6 +49,11 @@ export async function POST(req: Request): Promise<Response> {
       const scan = await scanSiteOnDemand(result.site_id, { deadline });
       if (scan.ok && scan.outcome.status === "completed") {
         firstScan = { score: scan.outcome.score, findings: scan.outcome.findings };
+      } else if (!scan.ok && scan.reasonCode === "scan_outcome_indeterminate") {
+        log.warn("welcome scan outcome is indeterminate (verification still succeeded)", {
+          site_id: result.site_id,
+          reason: scan.reason,
+        });
       }
     } catch (err) {
       log.error("welcome scan failed (verification still succeeded)", {

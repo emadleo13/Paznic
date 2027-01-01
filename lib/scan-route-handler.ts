@@ -51,12 +51,16 @@ export function createScanPostHandler(
     const result = await dependencies.scanSiteOnDemand(id, { deadline });
 
     if (!result.ok) {
-      // 429 for the cooldown; 403 for site verification/eligibility gates.
-      const status = result.retryAfterMs ? 429 : 403;
-      return Response.json(result, { status });
+      return Response.json(result, { status: result.statusCode });
     }
 
     const { outcome, firstScan } = result;
+    if (outcome.status === "indeterminate") {
+      return Response.json(
+        { ok: false, reason: "The scan outcome could not be confirmed. Check scan history before retrying." },
+        { status: 503 },
+      );
+    }
     if (outcome.status === "failed") {
       return Response.json(
         { ok: false, reason: "The scan could not complete. Please try again in a moment." },

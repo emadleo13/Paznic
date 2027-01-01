@@ -12,6 +12,15 @@
 --   <CRON_SECRET>   the exact value of CRON_SECRET in Vercel's env vars
 -- ════════════════════════════════════════════════════════════════════════════
 
+-- Enable extension objects before the diagnostic queries below. The extension
+-- target schemas differ from their operational object schemas: pg_cron creates
+-- cron.*, and pg_net creates net.*.
+create schema if not exists extensions;
+create extension if not exists pg_cron with schema pg_catalog;
+grant usage on schema cron to postgres;
+grant all privileges on all tables in schema cron to postgres;
+create extension if not exists pg_net with schema extensions;
+
 -- ── STEP 0 · Diagnose: is anything scheduled, and is it succeeding? ──────────
 -- Run these three on their own first. If jobs_count is 0, nothing is scanning.
 
@@ -29,11 +38,7 @@ where j.jobname like 'paznic-%'
 order by r.start_time desc
 limit 20;
 
--- ── STEP 1 · Extensions (Dashboard → Database → Extensions also works) ───────
-create extension if not exists pg_cron;
-create extension if not exists pg_net;
-
--- ── STEP 2 · (Re)schedule the three tiers ───────────────────────────────────
+-- ── STEP 1 · (Re)schedule the three tiers ───────────────────────────────────
 -- Safe to re-run: each job is unscheduled first if it already exists.
 --
 -- EVERY tier ticks hourly, at its own minute. Which sites are due is decided
@@ -91,7 +96,7 @@ select cron.schedule('paznic-watchman-report', '25 6 * * 1,4', $job$
   );
 $job$);
 
--- ── STEP 3 · Verify ─────────────────────────────────────────────────────────
+-- ── STEP 2 · Verify ─────────────────────────────────────────────────────────
 -- Re-run STEP 0. Expect jobs_count = 5, all active. Then wait for the next
 -- scheduled minute and check job_run_details for status = 'succeeded'.
 --

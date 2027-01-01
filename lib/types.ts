@@ -20,6 +20,64 @@ export type FindingState = "new" | "active" | "changed" | "resolved";
 
 export type ScanStatus = "queued" | "running" | "completed" | "failed";
 
+/** PostgreSQL bigint values arrive through PostgREST as JSON numbers or strings. */
+export type PostgresBigintWireValue = number | string;
+
+export interface ScanSnapshotFinding {
+  check_type: SecurityCheckType;
+  fingerprint: string;
+  severity: Severity;
+  title: string;
+  evidence: Record<string, unknown>;
+  remediation: string | null;
+  state: Exclude<FindingState, "resolved">;
+  ai_title: string | null;
+  ai_explanation: string | null;
+  ai_remediation: string | null;
+  ai_language: string | null;
+}
+
+export interface ScanSnapshotResolvedFinding extends Omit<ScanSnapshotFinding, "state"> {
+  state: "resolved";
+  resolved_at: string;
+}
+
+export type CmsCheckStatus =
+  | "identified"
+  | "version_not_exposed"
+  | "not_detected"
+  | "not_evaluated";
+
+/**
+ * Historical active CMS evidence carried forward when the current scan
+ * could not verify the CMS state. These records are never write operations.
+ */
+export interface ScanSnapshotUnverifiedFinding extends ScanSnapshotFinding {
+  id: string;
+  row_version: number;
+  scan_id: string;
+  first_seen_at: string;
+  last_seen_at: string;
+  resolved_at: null;
+  updated_at: string;
+}
+
+export interface ScanSnapshotV2 {
+  snapshot_version: 2;
+  findings_total: number;
+  new: number;
+  changed: number;
+  resolved: number;
+  needs_ai: number;
+  explained: number;
+  check_results: ScanSnapshotFinding[];
+  resolved_findings: ScanSnapshotResolvedFinding[];
+  /** Optional for compatibility with Snapshot v2 records written before this extension. */
+  check_statuses?: { cms_version?: CmsCheckStatus };
+  /** Separate from findings_total and from all persistence operations. */
+  unverified_findings?: ScanSnapshotUnverifiedFinding[];
+}
+
 // ── Persisted rows ──────────────────────────────────────────────────────────
 
 export interface Site {
@@ -51,6 +109,8 @@ export interface Finding {
   id: string;
   site_id: string;
   scan_id: string;
+  /** Database-maintained optimistic version (PostgreSQL bigint). */
+  row_version: PostgresBigintWireValue;
   check_type: SecurityCheckType;
   fingerprint: string;
   severity: Severity;

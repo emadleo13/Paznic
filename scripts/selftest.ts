@@ -23,22 +23,19 @@
  * be. The bugs this catches are ours, and our own domains reproduce them.
  */
 
-import "./load-env";
-import { runChecks } from "../lib/checks";
-import { computeScore } from "../lib/scoring";
-import { sendEmail } from "../lib/notify";
-import { LEGAL } from "../lib/legal";
-import { PUBLIC_CHECKS } from "../lib/plans";
+import { basename } from "node:path";
 import type { RawFinding, Site } from "../lib/types";
 
-const CHECKS = PUBLIC_CHECKS;
-
 /** Domains we are entitled to scan on a schedule. See the header. */
-const TARGETS = (process.env.SELFTEST_TARGETS ?? "paznic.eu,emadai.dev,example.com")
-  .split(",").map((d) => d.trim()).filter(Boolean);
+function targets(): string[] {
+  return (process.env.SELFTEST_TARGETS ?? "paznic.eu,emadai.dev,example.com")
+    .split(",").map((d) => d.trim()).filter(Boolean);
+}
 
 /** Repeats per target. Two would catch a flap; three tells a flap from a blip. */
-const REPEATS = Number(process.env.SELFTEST_REPEATS ?? 3);
+function repeats(): number {
+  return Number(process.env.SELFTEST_REPEATS ?? 3);
+}
 
 export interface Failure {
   kind: "flap" | "crash" | "bad_score" | "expectation";
@@ -60,10 +57,16 @@ function site(domain: string): Site {
   } as Site;
 }
 
-async function scanRepeatedly(domain: string): Promise<Run[]> {
+async function scanRepeatedly(
+  domain: string,
+  repeatCount: number,
+  checks: typeof import("../lib/plans").PUBLIC_CHECKS,
+  runChecks: typeof import("../lib/checks").runChecks,
+  computeScore: typeof import("../lib/scoring").computeScore,
+): Promise<Run[]> {
   const runs: Run[] = [];
-  for (let i = 0; i < REPEATS; i++) {
-    const findings = await runChecks(site(domain), CHECKS);
+  for (let i = 0; i < repeatCount; i++) {
+    const findings = await runChecks(site(domain), checks);
     runs.push({ findings, score: computeScore(findings) });
   }
   return runs;
@@ -149,7 +152,7 @@ function expectations(domain: string, runs: Run[]): Failure[] {
   return out;
 }
 
-function reportHtml(failures: Failure[], scanned: string[]): string {
+function reportHtml(failures: Failure[], scanned: string[], repeatCount: number): string {
   const rows = failures.map((f) => `
     <tr><td style="padding:6px 10px;border-bottom:1px solid #eee"><code>${f.domain}</code></td>
         <td style="padding:6px 10px;border-bottom:1px solid #eee">${f.kind}</td>
@@ -158,7 +161,7 @@ function reportHtml(failures: Failure[], scanned: string[]): string {
   return `<div style="font-family:system-ui,sans-serif;max-width:680px">
     <h2 style="margin-bottom:4px">${failures.length === 0 ? "Paznic self-test: all clear" : `Paznic self-test: ${failures.length} problem(s)`}</h2>
     <p style="color:#666;font-size:14px;margin-top:0">
-      ${scanned.length} domain(s), ${REPEATS} scans each: ${scanned.join(", ")}</p>
+      ${scanned.length} domain(s), ${repeatCount} scans each: ${scanned.join(", ")}</p>
     ${failures.length === 0
       ? `<p>Findings were identical across repeated scans, no check threw, and paznic.eu looks healthy to its own scanner.</p>`
       : `<table style="border-collapse:collapse;font-size:14px;width:100%">
@@ -174,13 +177,23 @@ function escapeHtml(s: string): string {
 }
 
 async function main() {
+  await import("./load-env");
+  const [{ runChecks }, { computeScore }, { sendEmail }, { LEGAL }, { PUBLIC_CHECKS }] = await Promise.all([
+    import("../lib/checks"),
+    import("../lib/scoring"),
+    import("../lib/notify"),
+    import("../lib/legal"),
+    import("../lib/plans"),
+  ]);
+  const scanTargets = targets();
+  const repeatCount = repeats();
   const json = process.argv.includes("--json");
   const failures: Failure[] = [];
 
-  for (const domain of TARGETS) {
-    if (!json) process.stderr.write(`  scanning ${domain} ×${REPEATS}\r`);
+  for (const domain of scanTargets) {
+    if (!json) process.stderr.write(`  scanning ${domain} ×${repeatCount}\r`);
     try {
-      const runs = await scanRepeatedly(domain);
+      const runs = await scanRepeatedly(domain, repeatCount, PUBLIC_CHECKS, runChecks, computeScore);
       failures.push(...inspect(domain, runs), ...expectations(domain, runs));
     } catch (err) {
       failures.push({
@@ -192,11 +205,11 @@ async function main() {
   }
 
   if (json) {
-    console.log(JSON.stringify({ ok: failures.length === 0, targets: TARGETS, repeats: REPEATS, failures }, null, 2));
+    console.log(JSON.stringify({ ok: failures.length === 0, targets: scanTargets, repeats: repeatCount, failures }, null, 2));
   } else {
     console.log("\n");
     if (failures.length === 0) {
-      console.log(`✅ self-test passed — ${TARGETS.length} domain(s) × ${REPEATS} scans, findings identical every time.\n`);
+      console.log(`✅ self-test passed — ${scanTargets.length} domain(s) × ${repeatCount} scans, findings identical every time.\n`);
     } else {
       for (const f of failures) console.log(`❌ [${f.kind}] ${f.domain}: ${f.summary}\n   ${f.detail.replace(/\n/g, "\n   ")}\n`);
       console.log(`${failures.length} problem(s).\n`);
@@ -214,14 +227,16 @@ async function main() {
       subject: failures.length === 0
         ? "[Paznic] Self-test all clear"
         : `[Paznic] Self-test found ${failures.length} problem(s)`,
-      html: reportHtml(failures, TARGETS),
+      html: reportHtml(failures, scanTargets, repeatCount),
     });
   }
 
   process.exit(failures.length === 0 ? 0 : 1);
 }
 
-main().catch((err) => {
-  console.error("selftest crashed:", err);
-  process.exit(2);
-});
+if (basename(process.argv[1] ?? "") === "selftest.ts") {
+  main().catch((err) => {
+    console.error("selftest crashed:", err);
+    process.exit(2);
+  });
+}

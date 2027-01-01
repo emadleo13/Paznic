@@ -62,7 +62,7 @@ export default async function SharedScanPage({
   const row = data as {
     domain: string;
     score: number | null;
-    summary: { issues?: number; by_check?: ScanResult["by_check"] };
+    summary: { issues?: number; by_check?: ScanResult["by_check"]; reachable?: boolean };
     created_at: string;
   };
 
@@ -75,7 +75,9 @@ export default async function SharedScanPage({
 
   const result: ScanResult = {
     domain: row.domain,
-    reachable: true,
+    // Older public-scan rows did not persist reachability. Keep it unknown
+    // rather than fabricating a successful result for a historical share link.
+    reachable: typeof row.summary.reachable === "boolean" ? row.summary.reachable : null,
     score: row.score ?? 0,
     issues: row.summary.issues ?? 0,
     by_check: row.summary.by_check ?? {},

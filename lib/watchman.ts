@@ -250,7 +250,18 @@ export async function runEndToEnd(deadline: number): Promise<CheckResult[]> {
     // ── Switching language translates; it never deletes (bug 3) ───────────
     const budget = deadline - Date.now() - 4_000;
     if (problems.length > 0 && budget >= 8_000) {
-      const switched = await retranslateAccount(userId, "en", budget);
+      const { data: languageUpdate, error: languageUpdateError } = await client
+        .from("accounts")
+        .update({ language: "en", language_updated_at: new Date().toISOString() })
+        .eq("id", userId)
+        .select("language_version")
+        .maybeSingle();
+      if (languageUpdateError || !languageUpdate) {
+        c.fail("the language-switch fixture stores its account language first", languageUpdateError?.message ?? "account row was not updated");
+        return c.results;
+      }
+      const languageVersion = (languageUpdate as { language_version: number | string }).language_version;
+      const switched = await retranslateAccount(userId, "en", budget, languageVersion);
       const { data: after } = await client
         .from("findings")
         .select("ai_explanation, ai_language")

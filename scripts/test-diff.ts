@@ -5,7 +5,7 @@
  *   npm test
  */
 
-import { diffFindings } from "../lib/findings";
+import { diffFindings, findingUpdatePatch } from "../lib/findings";
 import { shouldAlert } from "../lib/agents/herald";
 import { computeScore } from "../lib/scoring";
 import type { Finding, RawFinding, SecurityCheckType } from "../lib/types";
@@ -23,8 +23,14 @@ function check(name: string, actual: unknown, expected: unknown) {
   }
 }
 
-function raw(fingerprint: string, severity: RawFinding["severity"] = "yellow", title = "t"): RawFinding {
-  return { check_type: "headers", fingerprint, severity, title, evidence: {} };
+function raw(
+  fingerprint: string,
+  severity: RawFinding["severity"] = "yellow",
+  title = "t",
+  evidence: Record<string, unknown> = {},
+  checkType: SecurityCheckType = "headers",
+): RawFinding {
+  return { check_type: checkType, fingerprint, severity, title, evidence };
 }
 
 function existing(
@@ -37,18 +43,21 @@ function existing(
   aiExplanation: string | null = "cached explanation",
   /** Language the cached text is in (null: written before this was tracked). */
   aiLanguage: string | null = "en",
+  checkType: SecurityCheckType = "headers",
+  evidence: Record<string, unknown> = {},
 ): Finding {
   const now = new Date().toISOString();
   return {
-    id: `id-${fingerprint}`,
+    id: checkType === "headers" ? `id-${fingerprint}` : `id-${checkType}-${fingerprint}`,
     site_id: "s",
     scan_id: "old-scan",
-    check_type: "headers",
+    row_version: 1,
+    check_type: checkType,
     fingerprint,
     severity,
     state,
     title,
-    evidence: {},
+    evidence,
     remediation: null,
     ai_title: aiExplanation ? "cached title" : null,
     ai_explanation: aiExplanation,
@@ -117,6 +126,195 @@ console.log("\ndiffFindings:");
   ]);
   check("fingerprint scoped by check_type → insert", d8.toInsert.length, 1);
   check("fingerprint scoped by check_type → old resolved", d8.toResolve, ["id-x"]);
+}
+
+console.log("\nmeaningful evidence changes:");
+{
+  const uptimeBefore = existing("uptime:slow", "active", "yellow", "Slow", "cached", "en", "uptime", {
+    url: "https://example.test/", status: 200, latency_ms: 10_000,
+  });
+  const uptimeNoise = diffFindings([uptimeBefore], [raw("uptime:slow", "yellow", "Slow", {
+    url: "https://example.test/", status: 200, latency_ms: 12_000,
+  }, "uptime")], "en");
+  check("uptime latency drift does not trigger AI", [uptimeNoise.toUpdate[0]?.state, uptimeNoise.needsAi.length], ["active", 0]);
+
+  const uptimeChanged = diffFindings([uptimeBefore], [raw("uptime:slow", "yellow", "Slow", {
+    url: "https://example.test/", status: 503, latency_ms: 10_000,
+  }, "uptime")], "en");
+  check("uptime status change refreshes AI", [uptimeChanged.toUpdate[0]?.state, uptimeChanged.needsAi.length], ["changed", 1]);
+
+  const sslBefore = existing("ssl:expiring_soon", "active", "yellow", "Expiring", "cached", "en", "ssl", {
+    domain: "example.test", issuer: "CA", valid_to: "2027-01-01", days_to_expiry: 14,
+    certificate_names: ["WWW.example.test", "example.test"],
+  });
+  const sslNoise = diffFindings([sslBefore], [raw("ssl:expiring_soon", "yellow", "Expiring", {
+    domain: "example.test", issuer: "CA", valid_to: "2027-01-01", days_to_expiry: 13,
+    certificate_names: ["example.test", "www.example.test"],
+  }, "ssl")], "en");
+  check("SSL day-count and certificate-name ordering drift do not trigger AI", [sslNoise.toUpdate[0]?.state, sslNoise.needsAi.length], ["active", 0]);
+
+  const sslChanged = diffFindings([sslBefore], [raw("ssl:expiring_soon", "yellow", "Expiring", {
+    domain: "example.test", issuer: "CA", valid_to: "2027-02-01", days_to_expiry: 45,
+  }, "ssl")], "en");
+  check("SSL certificate validity change refreshes AI", [sslChanged.toUpdate[0]?.state, sslChanged.needsAi.length], ["changed", 1]);
+
+  const headerBefore = existing("header:csp:weak", "active", "yellow", "Weak CSP", "cached", "en", "headers", {
+    header: "content-security-policy", value: "default-src https:", url: "https://example.test/",
+  });
+  const headerChanged = diffFindings([headerBefore], [raw("header:csp:weak", "yellow", "Weak CSP", {
+    header: "content-security-policy", value: "default-src *", url: "https://example.test/",
+  }, "headers")], "en");
+  check("security header value change refreshes AI", [headerChanged.toUpdate[0]?.state, headerChanged.needsAi.length], ["changed", 1]);
+
+  const cmsBefore = existing("cms:wordpress:outdated", "active", "yellow", "Old CMS", "cached", "en", "cms_version", {
+    cms: "wordpress", version: "6.7", newest: "6.8", branch_latest: "6.7.2", source: "meta_generator",
+  });
+  const cmsNoise = diffFindings([cmsBefore], [raw("cms:wordpress:outdated", "yellow", "Old CMS", {
+    cms: "wordpress", version: "6.7", newest: "6.8", branch_latest: "6.7.2", source: "readme",
+  }, "cms_version")], "en");
+  check("CMS detection-source change does not trigger AI", [cmsNoise.toUpdate[0]?.state, cmsNoise.needsAi.length], ["active", 0]);
+
+  const cmsChanged = diffFindings([cmsBefore], [raw("cms:wordpress:outdated", "yellow", "Old CMS", {
+    cms: "wordpress", version: "6.7", newest: "6.9", branch_latest: "6.7.2",
+  }, "cms_version")], "en");
+  check("CMS release change refreshes AI", [cmsChanged.toUpdate[0]?.state, cmsChanged.needsAi.length], ["changed", 1]);
+
+  const dnsBefore = existing("dns_email:spf_permissive", "active", "red", "Permissive SPF", "cached", "en", "dns_email", {
+    domain: "example.test", spf: "v=spf1 +all", txt_records_found: 2,
+  });
+  const dnsNoise = diffFindings([dnsBefore], [raw("dns_email:spf_permissive", "red", "Permissive SPF", {
+    domain: "example.test", spf: "v=spf1 +all", txt_records_found: 3,
+  }, "dns_email")], "en");
+  check("DNS unrelated TXT count does not trigger AI", [dnsNoise.toUpdate[0]?.state, dnsNoise.needsAi.length], ["active", 0]);
+
+  const dnsChanged = diffFindings([dnsBefore], [raw("dns_email:spf_permissive", "red", "Permissive SPF", {
+    domain: "example.test", spf: "v=spf1 include:mail.test -all",
+  }, "dns_email")], "en");
+  check("SPF policy change refreshes AI", [dnsChanged.toUpdate[0]?.state, dnsChanged.needsAi.length], ["changed", 1]);
+}
+
+console.log("\ncheck coverage and plan downgrade:");
+{
+  const cmsFromPro = existing(
+    "cms:wordpress:outdated",
+    "new",
+    "yellow",
+    "WordPress version is outdated",
+    "CMS explanation",
+    "en",
+    "cms_version",
+    { cms: "wordpress", version: "6.2", newest: "6.9" },
+  );
+  const freeChecks: SecurityCheckType[] = ["uptime", "ssl", "headers", "dns_email"];
+  const currentFreeFinding = raw("uptime:down", "red", "Site unavailable", { status: 503 }, "uptime");
+  const downgrade = diffFindings([cmsFromPro], [currentFreeFinding], "en", freeChecks);
+  check("Pro-only CMS finding is not resolved by a Free scan", downgrade.toResolve, []);
+  check("Pro-only CMS finding is not copied into resolved history", downgrade.resolvedFindings.length, 0);
+  check("Free scan only diffs findings for checks it actually ran", downgrade.toInsert.map((item) => item.check_type), ["uptime"]);
+
+  let rejectedUnrunRaw = false;
+  try {
+    diffFindings([], [raw("cms:unexpected", "yellow", "Unexpected CMS result", {}, "cms_version")], "en", freeChecks);
+  } catch (error) {
+    rejectedUnrunRaw = error instanceof Error && error.message.includes("not executed");
+  }
+  check("a result from an unexecuted check is rejected instead of silently persisted", rejectedUnrunRaw, true);
+}
+
+console.log("\nCMS incomplete evaluation preserves previous findings:");
+{
+  const previous = existing(
+    "cms:wordpress:outdated",
+    "active",
+    "red",
+    "WordPress has known security vulnerabilities",
+    "previous CMS explanation",
+    "en",
+    "cms_version",
+    { cms: "wordpress", version: "6.7.0", advisory: "CVE-example" },
+  );
+
+  const notDetected = diffFindings(
+    [previous],
+    [],
+    "en",
+    ["cms_version"],
+    ["cms_version"],
+  );
+
+  check("undetected CMS does not resolve previous finding", notDetected.toResolve, []);
+  check("undetected CMS keeps previous finding unverified",
+    notDetected.unverifiedFindings.map((item) => item.id), [previous.id]);
+  check("unverified finding does not generate an update", notDetected.toUpdate.length, 0);
+  check("unverified finding does not generate AI work", notDetected.needsAi.length, 0);
+
+  const versionHidden = diffFindings(
+    [previous],
+    [raw(
+      "cms:wordpress:detected",
+      "green",
+      "WordPress detected (version not exposed)",
+      { cms: "wordpress", version: null },
+      "cms_version",
+    )],
+    "en",
+    ["cms_version"],
+    ["cms_version"],
+  );
+
+  check("hidden CMS version preserves old vulnerability",
+    versionHidden.unverifiedFindings.map((item) => item.id), [previous.id]);
+  check("hidden CMS version still records its current informational finding",
+    versionHidden.toInsert.map((item) => item.fingerprint), ["cms:wordpress:detected"]);
+  check("hidden CMS version does not resolve previous vulnerability",
+    versionHidden.toResolve, []);
+
+  const identified = diffFindings(
+    [previous],
+    [raw(
+      "cms:wordpress:outdated",
+      "yellow",
+      "WordPress is behind the latest release",
+      { cms: "wordpress", version: "7.1.3" },
+      "cms_version",
+    )],
+    "en",
+    ["cms_version"],
+  );
+
+  check("fully evaluated CMS keeps normal comparison behaviour",
+    identified.toUpdate.length, 1);
+  check("fully evaluated CMS does not preserve old finding as unverified",
+    identified.unverifiedFindings.length, 0);
+
+  let rejectedUnrunPreservation = false;
+  try {
+    diffFindings([], [], "en", ["uptime"], ["cms_version"]);
+  } catch (error) {
+    rejectedUnrunPreservation =
+      error instanceof Error && error.message.includes("was not executed");
+  }
+  check("preserving an unexecuted check is rejected", rejectedUnrunPreservation, true);
+}
+
+console.log("\ncomposite identity and atomic stale-text clearing:");
+{
+  const headers = existing("shared", "active", "yellow", "Header issue", "header AI", "en", "headers", { value: "old" });
+  const ssl = existing("shared", "active", "yellow", "SSL issue", "SSL AI", "en", "ssl", { issuer: "old" });
+  const d = diffFindings([headers, ssl], [
+    raw("shared", "yellow", "Header issue", { value: "new" }, "headers"),
+    raw("shared", "yellow", "SSL issue", { issuer: "old" }, "ssl"),
+  ], "en");
+  check("same fingerprint across check types stays two findings", d.toUpdate.length, 2);
+  check("only the changed composite identity needs AI", d.needsAi.map((f) => f.check_type), ["headers"]);
+  const patch = findingUpdatePatch(d.toUpdate.find((update) => update.check_type === "headers")!, "scan-new", "now");
+  check("changed row update clears every cached AI field atomically", [patch.ai_title, patch.ai_explanation, patch.ai_remediation, patch.ai_language], [null, null, null, null]);
+  const stablePatch = findingUpdatePatch(d.toUpdate.find((update) => update.check_type === "ssl")!, "scan-new", "now");
+  check("unchanged row update preserves cached AI fields", Object.hasOwn(stablePatch, "ai_explanation"), false);
+
+  const reopened = diffFindings([{ ...headers, state: "resolved" }], [raw("shared", "yellow", "Header issue", { value: "new" })]);
+  const reopenedPatch = findingUpdatePatch(reopened.toUpdate[0]!, "scan-reopen", "now");
+  check("reopened row update clears stale AI and resolved time", [reopenedPatch.ai_explanation, reopenedPatch.resolved_at], [null, null]);
 }
 
 console.log("\nshouldAlert:");

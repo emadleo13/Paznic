@@ -3,6 +3,9 @@ import { notFound } from "next/navigation";
 import { supabaseServer } from "@/lib/supabase-server";
 import { colors, page, card, SEVERITY_COLOR } from "@/lib/ui";
 import { SEVERITY_EMOJI } from "@/lib/severity";
+import { classifyScanSummary } from "@/lib/scan-snapshot";
+import type { ScanSnapshotFinding, ScanSnapshotV2 } from "@/lib/types";
+import { findingKey, indexFindingsByIdentity } from "@/lib/finding-identity";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -18,6 +21,11 @@ type CheckResult = {
   title: string;
   evidence: Record<string, unknown>;
   remediation: string | null;
+  state?: FindingState;
+  ai_title?: string | null;
+  ai_explanation?: string | null;
+  ai_remediation?: string | null;
+  ai_language?: string | null;
 };
 
 type StoredFinding = CheckResult & {
@@ -76,11 +84,14 @@ function isCheckResult(value: unknown): value is CheckResult {
   if (!isRecord(value)) return false;
   return (
     isCheckType(value.check_type) &&
-    typeof value.fingerprint === "string" &&
+    typeof value.fingerprint === "string" && value.fingerprint.length > 0 &&
     isSeverity(value.severity) &&
-    typeof value.title === "string" &&
-    (value.evidence === undefined || isRecord(value.evidence)) &&
-    (value.remediation === undefined || value.remediation === null || typeof value.remediation === "string")
+    typeof value.title === "string" && value.title.length > 0 &&
+    isRecord(value.evidence) &&
+    (value.remediation === undefined || value.remediation === null || typeof value.remediation === "string") &&
+    (value.state === undefined || ["new", "active", "changed", "resolved"].includes(String(value.state))) &&
+    ["ai_title", "ai_explanation", "ai_remediation", "ai_language"].every((key) =>
+      value[key] === undefined || value[key] === null || typeof value[key] === "string")
   );
 }
 
@@ -94,7 +105,7 @@ function countLabel(value: unknown): string {
   return typeof value === "number" ? String(value) : "—";
 }
 
-function CheckFinding({ result }: { result: DisplayResult }) {
+function CheckFinding({ result, stateLabel }: { result: DisplayResult; stateLabel?: string }) {
   return (
     <article
       style={{
@@ -119,7 +130,7 @@ function CheckFinding({ result }: { result: DisplayResult }) {
             textTransform: "uppercase",
           }}
         >
-          {result.state ?? "recorded"} · {result.severity}
+          {stateLabel ?? result.state ?? "recorded"} · {result.severity}
         </span>
       </div>
 
@@ -192,31 +203,60 @@ export default async function ScanDetailPage({
 
   if (!scanData) notFound();
 
-  const { data: findingsData } = await supabase
-    .from("findings")
-    .select("id, check_type, fingerprint, severity, state, title, evidence, remediation, ai_title, ai_explanation, ai_remediation")
-    .eq("site_id", siteData.id)
-    .eq("scan_id", scanData.id);
+  const summary = isRecord(scanData.summary) ? scanData.summary : {};
+  const summaryKind = classifyScanSummary(summary);
+
+  if (summaryKind === "unavailable") {
+    return (
+      <main style={page}>
+        <Link
+          href={"/dashboard/sites/" + siteData.id}
+          style={{ color: colors.accent, fontSize: 14, textDecoration: "none" }}
+        >
+          ← Back to {siteData.domain}
+        </Link>
+        <section style={{ ...card, marginTop: 18 }}>
+          <h1 style={{ color: colors.text, fontSize: 24 }}>Historical report unavailable</h1>
+          <p style={{ color: colors.muted, lineHeight: 1.6 }}>
+            This report is marked as Snapshot v2, but its stored data is missing or failed integrity validation.
+            It cannot be displayed safely.
+          </p>
+        </section>
+      </main>
+    );
+  }
+
+  const immutable = summaryKind === "snapshot-v2" ? summary as unknown as ScanSnapshotV2 : null;
+  const hasSnapshot = summaryKind === "legacy";
+
+  const { data: findingsData } = immutable
+    ? { data: [] as StoredFinding[] }
+    : await supabase
+        .from("findings")
+        .select("id, check_type, fingerprint, severity, state, title, evidence, remediation, ai_title, ai_explanation, ai_remediation, ai_language")
+        .eq("site_id", siteData.id)
+        .eq("scan_id", scanData.id);
 
   const storedFindings = (findingsData ?? []) as StoredFinding[];
-  const byFingerprint = new Map(storedFindings.map((finding) => [finding.fingerprint, finding] as const));
+  const byIdentity = indexFindingsByIdentity(storedFindings);
 
-  const summary = isRecord(scanData.summary) ? scanData.summary : {};
-  const hasSnapshot = Array.isArray(summary.check_results);
   const snapshot = hasSnapshot
     ? (summary.check_results as unknown[]).filter(isCheckResult)
     : [];
 
   // New scans use their immutable per-run snapshot. Older scans fall back to
   // the findings rows that are still linked to that scan.
-  const results: DisplayResult[] = hasSnapshot
+  const results: DisplayResult[] = immutable
+    ? immutable.check_results as ScanSnapshotFinding[]
+    : hasSnapshot
     ? snapshot.map((result) => {
-        const stored = byFingerprint.get(result.fingerprint);
+        const stored = byIdentity.get(findingKey(result));
         return {
           ...result,
           ai_title: stored?.ai_title ?? null,
           ai_explanation: stored?.ai_explanation ?? null,
           ai_remediation: stored?.ai_remediation ?? null,
+          ai_language: stored?.ai_language ?? null,
           state: stored?.state,
         };
       })
@@ -247,6 +287,8 @@ export default async function ScanDetailPage({
     { label: "Changed", value: countLabel(summary.changed) },
     { label: "Resolved", value: countLabel(summary.resolved) },
   ];
+  const resolvedResults = immutable?.resolved_findings ?? [];
+  const unverifiedResults: DisplayResult[] = immutable?.unverified_findings ?? [];
 
   return (
     <main style={page}>
@@ -312,14 +354,42 @@ export default async function ScanDetailPage({
         ) : null}
       </section>
 
-      {!hasSnapshot ? (
+      {!immutable ? (
         <section style={{ ...card, borderColor: colors.yellow, marginBottom: 24 }}>
           <strong style={{ color: colors.yellow }}>Historical data limitation</strong>
           <p style={{ color: colors.muted, fontSize: 13, lineHeight: 1.6, marginBottom: 0 }}>
-            This scan was created before full per-check snapshots were introduced. Paznic can show
-            the findings still linked to this scan, but older findings may have been updated by
-            later scans. Future scans retain an immutable evidence snapshot for every recorded check result.
+            {hasSnapshot
+              ? "This scan has an older partial snapshot. Some historical state or AI details may come from current finding records and may have changed since this scan."
+              : "This scan predates per-check snapshots. Findings are shown from records still linked to this scan and may have changed since it ran."}
           </p>
+        </section>
+      ) : null}
+
+      {resolvedResults.length > 0 ? (
+        <section style={{ ...card, marginBottom: 24 }}>
+          <h2 style={{ fontSize: 18, marginTop: 0 }}>Resolved in this scan ({resolvedResults.length})</h2>
+          {resolvedResults.map((result) => (
+            <CheckFinding key={findingKey(result)} result={result} />
+          ))}
+        </section>
+      ) : null}
+
+      {unverifiedResults.length > 0 ? (
+        <section style={{ ...card, marginBottom: 24, borderColor: colors.yellow }}>
+          <h2 style={{ fontSize: 18, marginTop: 0 }}>
+            Unverified in this scan ({unverifiedResults.length})
+          </h2>
+          <p style={{ color: colors.muted, fontSize: 13, lineHeight: 1.6 }}>
+            These previously stored CMS findings could not be confirmed or cleared by this scan.
+            Their database records were left unchanged and they remain included in the security score.
+          </p>
+          {unverifiedResults.map((result) => (
+            <CheckFinding
+              key={findingKey(result)}
+              result={result}
+              stateLabel="Unverified in this scan"
+            />
+          ))}
         </section>
       ) : null}
 
@@ -339,26 +409,36 @@ export default async function ScanDetailPage({
                 row.severity !== "green" &&
                 (row.evidence.status === null || row.evidence.status === undefined),
             );
-            const notEvaluated = check === "headers" && rows.length === 0 && hasSnapshot && probeFailed;
-            const cleanSnapshot = hasSnapshot && rows.length === 0 && !notEvaluated;
-            const label = hasRed
-              ? "Action required"
-              : hasYellow
-                ? "Review recommended"
-                : notEvaluated
-                  ? "Not evaluated"
-                  : hasGreen || cleanSnapshot
-                    ? "No issue detected"
-                    : "No stored result";
-            const labelColor = hasRed
-              ? colors.red
-              : hasYellow
-                ? colors.yellow
-                : notEvaluated
-                  ? colors.faint
-                  : hasGreen || cleanSnapshot
-                    ? colors.green
-                    : colors.faint;
+              const notEvaluated = check === "headers" && rows.length === 0 && probeFailed;
+              const cleanHeaders = check === "headers" && rows.length === 0 && !probeFailed && Boolean(immutable);
+              const cleanSnapshot = hasSnapshot && rows.length === 0 && !notEvaluated;
+              const cmsStatus = check === "cms_version" ? immutable?.check_statuses?.cms_version : undefined;
+              const cmsStatusLabel =
+                cmsStatus === "version_not_exposed" ? "Version not exposed" :
+                cmsStatus === "not_detected" ? "CMS not identified" :
+                cmsStatus === "not_evaluated" ? "Not evaluated" : null;
+              const label = cmsStatusLabel ?? (
+                hasRed
+                  ? "Action required"
+                  : hasYellow
+                    ? "Review recommended"
+                    : notEvaluated
+                      ? "Not evaluated"
+                      : hasGreen || cleanSnapshot || cleanHeaders
+                        ? "No issue detected"
+                        : "No stored result"
+              );
+              const labelColor = cmsStatusLabel
+                ? cmsStatus === "version_not_exposed" ? colors.yellow : colors.faint
+                : hasRed
+                  ? colors.red
+                  : hasYellow
+                    ? colors.yellow
+                    : notEvaluated
+                      ? colors.faint
+                      : hasGreen || cleanSnapshot || cleanHeaders
+                        ? colors.green
+                        : colors.faint;
 
             return (
               <section key={check} style={card}>
@@ -386,7 +466,7 @@ export default async function ScanDetailPage({
                   <div style={{ marginTop: 8 }}>
                     {rows.map((result) => (
                       <CheckFinding
-                        key={result.check_type + ":" + result.fingerprint}
+                        key={findingKey(result)}
                         result={result}
                       />
                     ))}
@@ -395,7 +475,7 @@ export default async function ScanDetailPage({
                   <p style={{ color: colors.muted, fontSize: 13, marginBottom: 0 }}>
                     {notEvaluated
                       ? "The homepage probe did not return a usable response, so security headers could not be assessed."
-                      : cleanSnapshot
+                      : cleanSnapshot || cleanHeaders
                         ? "The check completed and returned no findings."
                         : "No finding is currently linked to this check for this historical scan."}
                   </p>

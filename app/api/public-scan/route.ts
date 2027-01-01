@@ -116,16 +116,23 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   const score = computeScore(findings);
+  const unreachableFingerprints = new Set(["uptime:down", "uptime:tls_error"]);
   const reachable = !findings.some(
-    (f) => f.check_type === "uptime" && f.severity === "red",
+    (f) => f.check_type === "uptime" && unreachableFingerprints.has(f.fingerprint),
   );
 
-  // Counts only — the titles and evidence stay on our side.
-  // Seed every check at zero: a check that finds nothing emits no findings at
-  // all, and a silently missing row reads as "that check didn't run" rather
-  // than "that check passed".
-  const byCheck: Record<string, { issues: number; worst: "green" | "yellow" | "red" }> = {};
-  for (const c of PUBLIC_CHECKS) byCheck[c] = { issues: 0, worst: "green" };
+  // Counts only — the titles and evidence stay on our side. Headers can emit
+  // no finding because the homepage did not return a usable response; use the
+  // uptime evidence to label that category not-evaluated, never clean.
+  const homepageNotEvaluated = findings.some(
+    (f) => f.check_type === "uptime" && (f.evidence.status === null || f.evidence.status === undefined),
+  );
+  const byCheck: Record<string, { issues: number; worst: "green" | "yellow" | "red"; status?: "not_evaluated" }> = {};
+  for (const c of PUBLIC_CHECKS) {
+    byCheck[c] = c === "headers" && homepageNotEvaluated
+      ? { issues: 0, worst: "green", status: "not_evaluated" }
+      : { issues: 0, worst: "green" };
+  }
   for (const f of findings) {
     const entry = (byCheck[f.check_type] ??= { issues: 0, worst: "green" });
     if (f.severity === "green") continue;
@@ -138,7 +145,7 @@ export async function POST(req: Request): Promise<Response> {
   // email or a forum post can point someone at their own score.
   const { data: row } = await db()
     .from("public_scans")
-    .insert({ domain, score, summary: { issues: issueCount, by_check: byCheck }, ip_hash: ipHash })
+    .insert({ domain, score, summary: { issues: issueCount, by_check: byCheck, reachable }, ip_hash: ipHash })
     .select("id")
     .single();
 

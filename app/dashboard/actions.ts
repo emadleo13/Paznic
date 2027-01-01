@@ -73,17 +73,20 @@ export async function setLanguage(formData: FormData): Promise<LanguageResult> {
 
   const { data: account } = await service
     .from("accounts")
-    .select("language, language_updated_at")
+    .select("language, language_updated_at, language_version")
     .eq("id", user.id)
     .maybeSingle();
-  const current = account as { language?: string; language_updated_at?: string | null } | null;
+  const current = account as { language?: string; language_updated_at?: string | null; language_version?: number | string } | null;
   if (current?.language === language) return { ok: true, changed: false, translated: 0, pending: false };
 
-  const { error } = await service
+  const { data: updated, error } = await service
     .from("accounts")
     .update({ language, language_updated_at: new Date().toISOString() })
-    .eq("id", user.id);
-  if (error) return { ok: false, error: "Could not save the language. Please try again." };
+    .eq("id", user.id)
+    .select("language_version")
+    .maybeSingle();
+  if (error || !updated) return { ok: false, error: "Could not save the language. Please try again." };
+  const languageVersion = (updated as { language_version: number | string }).language_version;
 
   const lastChange = current?.language_updated_at ? new Date(current.language_updated_at).getTime() : 0;
   if (Date.now() - lastChange < TRANSLATE_COOLDOWN_MS) {
@@ -91,7 +94,7 @@ export async function setLanguage(formData: FormData): Promise<LanguageResult> {
     return { ok: true, changed: true, translated: 0, pending: true };
   }
 
-  const { translated, remaining } = await retranslateAccount(user.id, language, TRANSLATE_BUDGET_MS);
+  const { translated, remaining } = await retranslateAccount(user.id, language, TRANSLATE_BUDGET_MS, languageVersion);
   revalidatePath("/dashboard", "layout");
   return { ok: true, changed: true, translated, pending: remaining > 0 };
 }

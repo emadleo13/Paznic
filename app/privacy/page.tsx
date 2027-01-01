@@ -54,23 +54,26 @@ export default function PrivacyPage() {
           example if we ever send you product news — you can withdraw it at any time.
         </p>
 
-        <h2 style={h2}>Scanning is limited to domains you prove you own</h2>
+        <h2 style={h2}>Domain verification for ongoing monitoring</h2>
         <p style={p}>
-          Before Paznic scans a domain, you must prove control of it with a DNS record or a file we
-          ask you to publish. Unverified domains are excluded from scanning at the database level,
-          not merely hidden in the interface. Every check is passive: we look at your site the way a
-          visitor&apos;s browser does, and never attempt to gain access to it.
+          Sites added to an account for ongoing monitoring must complete domain ownership
+          verification before monitored scans begin. The separate one-off public scan can check a
+          submitted domain without account registration or domain verification. HTTP-based website
+          checks use bounded requests rather than a fully rendered browser. TLS and DNS checks
+          inspect certificate and DNS signals directly. Paznic does not log in to or change the
+          website.
         </p>
 
         <h2 style={h2}>The free check on our home page</h2>
         <p style={p}>
-          Anyone can type a domain into the box on our home page and get a score, without an
-          account. We keep the domain that was checked, the score, and a one-way hash of the
-          visitor&apos;s IP address — the hash exists only to stop the page being used in bulk, and
-          the address itself is never stored. That check runs the same passive look any visitor&apos;s
-          browser performs, and it deliberately returns only a score and a count of issues per
-          category — never the issues themselves, so it cannot be used to map out someone
-          else&apos;s website.
+          Anyone can check a domain from the home page without an account. The application stores
+          the submitted domain, overall score, a per-check issue-count and worst-severity summary,
+          and may store a derived hash for rate limiting when a usable forwarded IP address is
+          available. If that address is unavailable, no IP-derived identifier is stored. The
+          response includes the submitted domain, reachability, overall score, total issue count,
+          per-check issue counts, and worst severity per check; it may include a result ID when the
+          record is saved. It does not return finding titles or underlying finding evidence. The
+          retention period for these public-scan records is not stated here.
         </p>
 
         <h2 style={h2}>Who else processes your data</h2>

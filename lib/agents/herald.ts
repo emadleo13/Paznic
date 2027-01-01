@@ -15,6 +15,7 @@ import { scoreLabel } from "../scoring";
 import type { Explanation } from "./diagnostician";
 import type { Finding, RawFinding, Site } from "../types";
 import { DEFAULT_LANGUAGE, t, type Language } from "../i18n";
+import { findingKey } from "../finding-identity";
 
 const SCORE_DROP_THRESHOLD = 15;
 
@@ -27,8 +28,11 @@ export interface AlertInput {
   /** The diff's new/changed subset for this scan. */
   newOrChanged: RawFinding[];
   /** All non-resolved findings after the scan (for the email body). */
-  activeFindings: Finding[];
-  /** AI text generated this scan, keyed by fingerprint. */
+  activeFindings: Array<Pick<Finding,
+    "check_type" | "fingerprint" | "severity" | "title" | "remediation" |
+    "ai_title" | "ai_explanation" | "ai_remediation"
+  >>;
+  /** AI text generated this scan, keyed by composite finding identity. */
   explanations: Map<string, Explanation>;
   /** Language the customer reads reports in. */
   language?: Language;
@@ -85,7 +89,7 @@ export function buildAlertHtml(input: AlertInput): string {
     .filter((f) => f.severity !== "green")
     .sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity])
     .map((f) => {
-      const ai = input.explanations.get(f.fingerprint);
+      const ai = input.explanations.get(findingKey(f));
       const title = ai?.title ?? f.ai_title ?? f.title;
       const explanation = ai?.explanation ?? f.ai_explanation ?? "";
       const remediation = ai?.remediation ?? f.ai_remediation ?? f.remediation ?? "";

@@ -21,14 +21,19 @@
  */
 
 import { UA } from "../bot";
+import { awaitWithAbort, throwIfAborted } from "../scan-lease-heartbeat";
 
-export const SNAPSHOT_TAKEN = "2026-10-06";
+/** Source-specific dates prevent refreshing one CMS snapshot from making another look fresh. */
+export const WORDPRESS_SNAPSHOT_TAKEN = "2026-12-31";
+export const JOOMLA_SNAPSHOT_TAKEN = "2026-10-06";
+/** @deprecated Use the source-specific timestamp exports above. Kept for older callers. */
+export const SNAPSHOT_TAKEN = JOOMLA_SNAPSHOT_TAKEN;
 
 export interface WordPressData {
-  /** The newest release overall, e.g. "7.1.3". */
+  /** The newest release overall, e.g. "7.2". */
   latest: string;
   /** Newest release of every branch still receiving security fixes:
-   *  "7.0" → "7.0.7". A branch missing from here gets none. */
+   *  "7.1" → "7.1.5". A branch missing from here gets none. */
   branches: Record<string, string>;
   source: "live" | "snapshot";
 }
@@ -40,13 +45,14 @@ export interface JoomlaData {
 }
 
 export const WORDPRESS_SNAPSHOT: WordPressData = {
-  latest: "7.1.3",
+  latest: "7.2",
   branches: {
-    "7.1": "7.1.3", "7.0": "7.0.7", "6.9": "6.9.10", "6.8": "6.8.11", "6.7": "6.7.10",
-    "6.6": "6.6.10", "6.5": "6.5.13", "6.4": "6.4.13", "6.3": "6.3.13", "6.2": "6.2.14",
-    "6.1": "6.1.15", "6.0": "6.0.17", "5.9": "5.9.19", "5.8": "5.8.18", "5.7": "5.7.20",
-    "5.6": "5.6.22", "5.5": "5.5.23", "5.4": "5.4.24", "5.3": "5.3.26", "5.2": "5.2.29",
-    "5.1": "5.1.27", "5.0": "5.0.30", "4.9": "4.9.34", "4.8": "4.8.33", "4.7": "4.7.38",
+    "7.2": "7.2", "7.1": "7.1.5", "7.0": "7.0.9", "6.9": "6.9.12", "6.8": "6.8.13",
+    "6.7": "6.7.12", "6.6": "6.6.12", "6.5": "6.5.15", "6.4": "6.4.15", "6.3": "6.3.15",
+    "6.2": "6.2.16", "6.1": "6.1.17", "6.0": "6.0.19", "5.9": "5.9.21", "5.8": "5.8.20",
+    "5.7": "5.7.22", "5.6": "5.6.24", "5.5": "5.5.25", "5.4": "5.4.26", "5.3": "5.3.28",
+    "5.2": "5.2.31", "5.1": "5.1.29", "5.0": "5.0.32", "4.9": "4.9.36", "4.8": "4.8.35",
+    "4.7": "4.7.40",
   },
   source: "snapshot",
 };
@@ -151,12 +157,14 @@ const CACHE_MS = 6 * 60 * 60 * 1000;
 /** After a failed fetch the snapshot is served, but only this long before retrying. */
 const RETRY_MS = 10 * 60 * 1000;
 
-export async function fetchJson(url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<unknown> {
+export async function fetchJson(url: string, timeoutMs = FETCH_TIMEOUT_MS, signal?: AbortSignal): Promise<unknown> {
+  throwIfAborted(signal);
   const res = await fetch(url, {
     headers: { "user-agent": UA, accept: "application/json" },
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs),
     cache: "no-store",
   });
+  throwIfAborted(signal);
   if (!res.ok) throw new Error(`${url} → HTTP ${res.status}`);
   return res.json();
 }
@@ -176,7 +184,7 @@ function cached<T extends { source: "live" | "snapshot" }>(load: () => Promise<T
 }
 
 /** Never rejects: an unreachable API means the snapshot, not a failed scan. */
-export const getWordPressData = cached(async (): Promise<WordPressData> => {
+const getWordPressDataCached = cached(async (): Promise<WordPressData> => {
   try {
     return parseWordPressOffers(await fetchJson(WORDPRESS_API)) ?? WORDPRESS_SNAPSHOT;
   } catch {
@@ -185,10 +193,31 @@ export const getWordPressData = cached(async (): Promise<WordPressData> => {
 });
 
 /** Never rejects; see getWordPressData. */
-export const getJoomlaData = cached(async (): Promise<JoomlaData> => {
+const getJoomlaDataCached = cached(async (): Promise<JoomlaData> => {
   try {
     return parseJoomlaLatest(await fetchJson(JOOMLA_API)) ?? JOOMLA_SNAPSHOT;
   } catch {
     return JOOMLA_SNAPSHOT;
   }
 });
+
+/** Abortable per-scan requests bypass the shared cache so one lost lease cannot cancel another scan's cache fill. */
+export async function getWordPressData(signal?: AbortSignal): Promise<WordPressData> {
+  if (!signal) return getWordPressDataCached();
+  try {
+    return parseWordPressOffers(await awaitWithAbort(fetchJson(WORDPRESS_API, FETCH_TIMEOUT_MS, signal), signal)) ?? WORDPRESS_SNAPSHOT;
+  } catch {
+    throwIfAborted(signal);
+    return WORDPRESS_SNAPSHOT;
+  }
+}
+
+export async function getJoomlaData(signal?: AbortSignal): Promise<JoomlaData> {
+  if (!signal) return getJoomlaDataCached();
+  try {
+    return parseJoomlaLatest(await awaitWithAbort(fetchJson(JOOMLA_API, FETCH_TIMEOUT_MS, signal), signal)) ?? JOOMLA_SNAPSHOT;
+  } catch {
+    throwIfAborted(signal);
+    return JOOMLA_SNAPSHOT;
+  }
+}

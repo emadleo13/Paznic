@@ -8,7 +8,7 @@
  *      chosen in lib/ai.ts — free OpenRouter tier pre-revenue, Claude after).
  *   3. Results are cached on the finding rows — re-renders never re-call.
  *
- * Output is validated with zod and matched back by fingerprint; a finding the
+ * Output is validated with zod and matched back by composite identity; a finding the
  * model skipped simply keeps its static remediation text. Never throws — AI
  * explanation is an enhancement, not a scan dependency.
  */
@@ -16,11 +16,24 @@
 import { z } from "zod";
 import { complete } from "../ai";
 import { db } from "../supabase";
+import { persistSiteExplanationsRpc } from "../scan-coordination-client";
 import { log } from "../logger";
 import type { RawFinding, Site } from "../types";
 import { DEFAULT_LANGUAGE, languageName, type Language } from "../i18n";
+import { findingKey } from "../finding-identity";
+import {
+  parsePersistSiteExplanationsResult,
+  parsePostgresBigintDecimal,
+  toPostgresBigintJsonNumber,
+  type PostgresBigintDecimal,
+  type PersistSiteExplanationItem,
+} from "../scan-coordination";
+import type { Finding } from "../types";
+import { throwIfAborted } from "../scan-lease-heartbeat";
 
+const CheckTypeSchema = z.enum(["uptime", "ssl", "headers", "cms_version", "dns_email"]);
 const ExplanationSchema = z.object({
+  check_type: CheckTypeSchema,
   fingerprint: z.string(),
   title: z.string().min(1),
   explanation: z.string().min(1),
@@ -29,6 +42,7 @@ const ExplanationSchema = z.object({
 const ResponseSchema = z.array(ExplanationSchema);
 
 export interface Explanation {
+  check_type: RawFinding["check_type"];
   fingerprint: string;
   /** The finding's headline, translated. The English `title` on the finding row
    *  stays as-is: it is what diffFindings compares to decide whether a finding
@@ -45,6 +59,7 @@ const MAX_TOKENS = 3000;
 export interface ExplainOptions {
   /** Time this call may take; a caller with a deadline passes what is left. */
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export async function explainFindings(
@@ -54,10 +69,12 @@ export async function explainFindings(
   options: ExplainOptions = {},
 ): Promise<Explanation[]> {
   if (findings.length === 0) return [];
+  throwIfAborted(options.signal);
 
   const items = findings
     .filter((f) => f.severity !== "green") // healthy findings need no explanation
     .map((f) => ({
+      check_type: f.check_type,
       fingerprint: f.fingerprint,
       check: f.check_type,
       severity: f.severity,
@@ -84,13 +101,15 @@ export async function explainFindings(
     JSON.stringify(items, null, 2),
     ``,
     `Respond with ONLY a JSON array, no markdown fences, no commentary:`,
-    `[{"fingerprint": "...", "title": "...", "explanation": "...", "remediation": "..."}]`,
+    `[{"check_type": "...", "fingerprint": "...", "title": "...", "explanation": "...", "remediation": "..."}]`,
   ].join("\n");
 
   try {
     const { text, provider, model } = await complete(prompt, MAX_TOKENS, {
       timeoutMs: options.timeoutMs,
+      signal: options.signal,
     });
+    throwIfAborted(options.signal);
     log.info("diagnostician completion", { site: site.domain, provider, model, language });
 
     const parsed = ResponseSchema.safeParse(JSON.parse(stripFences(text)));
@@ -102,10 +121,9 @@ export async function explainFindings(
       return [];
     }
 
-    // Only keep explanations for fingerprints we actually asked about.
-    const asked = new Set(items.map((i) => i.fingerprint));
-    return parsed.data.filter((e) => asked.has(e.fingerprint));
+    return matchExplanationsForFindings(items, parsed.data);
   } catch (err) {
+    throwIfAborted(options.signal);
     log.error("diagnostician failed (scan continues without AI text)", {
       site: site.domain,
       error: err instanceof Error ? err.message : String(err),
@@ -114,30 +132,74 @@ export async function explainFindings(
   }
 }
 
-/** Cache AI text on the finding rows so it's never regenerated for the same
- *  state — tagged with its language, so a language switch can tell which
- *  texts need translating instead of deleting them all. */
+/** Match and de-duplicate model output against the exact composite finding keys requested. */
+export function matchExplanationsForFindings(
+  findings: readonly Pick<RawFinding, "check_type" | "fingerprint">[],
+  candidates: Explanation[],
+): Explanation[] {
+  const asked = new Set(findings.map(findingKey));
+  const matched = new Map<string, Explanation>();
+  for (const explanation of candidates) {
+    const key = findingKey(explanation);
+    if (asked.has(key) && !matched.has(key)) matched.set(key, explanation);
+  }
+  return [...matched.values()];
+}
+
+/** Build the exact CAS records accepted by persist_site_explanations. */
+export function buildExplanationPersistenceItems(
+  findings: readonly (Pick<Finding, "id" | "row_version" | "scan_id" | "state" | "check_type" | "fingerprint">)[],
+  explanations: readonly Explanation[],
+): PersistSiteExplanationItem[] {
+  const byKey = new Map(findings.map((finding) => [findingKey(finding), finding]));
+  if (byKey.size !== findings.length) throw new Error("translation findings contain duplicate composite identities");
+  const matched = matchExplanationsForFindings(findings, [...explanations]);
+  return matched.map((explanation) => {
+    const finding = byKey.get(findingKey(explanation));
+    if (!finding || finding.state === "resolved") throw new Error("translation response has no active Finding preimage");
+    return {
+      check_type: explanation.check_type,
+      fingerprint: explanation.fingerprint,
+      expected: {
+        id: finding.id,
+        row_version: toPostgresBigintJsonNumber(finding.row_version, "finding row_version"),
+        scan_id: finding.scan_id,
+        state: finding.state,
+      },
+      text: {
+        ai_title: explanation.title,
+        ai_explanation: explanation.explanation,
+        ai_remediation: explanation.remediation,
+      },
+    };
+  });
+}
+
+export type ExplanationPersistenceRpc = (args: {
+  p_site_id: string;
+  p_language: Language;
+  p_expected_language_version: PostgresBigintDecimal;
+  p_items: PersistSiteExplanationItem[];
+}) => Promise<unknown>;
+
+/** Persist one validated translation batch through the account-generation and Finding-CAS RPC. */
 export async function persistExplanations(
   siteId: string,
   explanations: Explanation[],
   language: Language,
-): Promise<void> {
-  const client = db();
-  for (const e of explanations) {
-    const { error } = await client
-      .from("findings")
-      .update({
-        ai_title: e.title,
-        ai_explanation: e.explanation,
-        ai_remediation: e.remediation,
-        ai_language: language,
-      })
-      .eq("site_id", siteId)
-      .eq("fingerprint", e.fingerprint);
-    if (error) {
-      log.warn("diagnostician: persist failed", { fingerprint: e.fingerprint, error: error.message });
-    }
-  }
+  languageVersion: string | number,
+  findings: readonly Pick<Finding, "id" | "row_version" | "scan_id" | "state" | "check_type" | "fingerprint">[],
+  persist: ExplanationPersistenceRpc = persistSiteExplanationsRpc,
+): Promise<ReturnType<typeof parsePersistSiteExplanationsResult>> {
+  const expectedVersion = parsePostgresBigintDecimal(languageVersion, "account_language_version");
+  const items = buildExplanationPersistenceItems(findings, explanations);
+  if (items.length === 0) return { status: "ok", applied: 0, stale: 0 };
+  return parsePersistSiteExplanationsResult(await persist({
+    p_site_id: siteId,
+    p_language: language,
+    p_expected_language_version: expectedVersion,
+    p_items: items,
+  }));
 }
 
 export interface RetranslateResult {
@@ -162,22 +224,47 @@ export async function retranslateAccount(
   accountId: string,
   language: Language,
   budgetMs: number,
+  expectedLanguageVersion?: string | number,
 ): Promise<RetranslateResult> {
   const started = Date.now();
   const client = db();
+  const { data: account, error: accountError } = await client
+    .from("accounts")
+    .select("language, language_version")
+    .eq("id", accountId)
+    .maybeSingle();
+  if (accountError || !account) {
+    log.warn("retranslate skipped: account language generation unavailable", { account_id: accountId, error: accountError?.message });
+    return { translated: 0, remaining: 0 };
+  }
+  if (account.language !== language) {
+    log.info("retranslate skipped: requested language is no longer current", { account_id: accountId });
+    return { translated: 0, remaining: 0 };
+  }
+  const languageVersion = parsePostgresBigintDecimal(account.language_version as number | string, "account language_version");
+  if (expectedLanguageVersion !== undefined &&
+      languageVersion !== parsePostgresBigintDecimal(expectedLanguageVersion, "expected account language_version")) {
+    log.info("retranslate skipped: language generation changed before translation", { account_id: accountId });
+    return { translated: 0, remaining: 0 };
+  }
 
-  const { data: sites } = await client.from("sites").select("id, domain").eq("account_id", accountId);
-  const jobs: Array<{ site: { id: string; domain: string }; findings: RawFinding[] }> = [];
+  const { data: sites, error: sitesError } = await client.from("sites").select("id, domain").eq("account_id", accountId);
+  if (sitesError) throw new Error(`translation site lookup failed: ${sitesError.message}`);
+  const jobs: Array<{
+    site: { id: string; domain: string };
+    findings: Array<RawFinding & Pick<Finding, "id" | "row_version" | "scan_id" | "state">>;
+  }> = [];
   for (const site of (sites ?? []) as Array<{ id: string; domain: string }>) {
-    const { data } = await client
+    const { data, error } = await client
       .from("findings")
-      .select("check_type, fingerprint, severity, title, evidence")
+      .select("id, row_version, scan_id, state, check_type, fingerprint, severity, title, evidence")
       .eq("site_id", site.id)
       .neq("state", "resolved")
       .neq("severity", "green")
       .not("ai_explanation", "is", null)
       .or(`ai_language.is.null,ai_language.neq.${language}`);
-    const findings = (data ?? []) as RawFinding[];
+    if (error) throw new Error(`translation finding lookup failed: ${error.message}`);
+    const findings = (data ?? []) as Array<RawFinding & Pick<Finding, "id" | "row_version" | "scan_id" | "state">>;
     if (findings.length > 0) jobs.push({ site, findings });
   }
 
@@ -188,14 +275,30 @@ export async function retranslateAccount(
   // next scan rather than outliving the request.
   const CONCURRENCY = 3;
   const MIN_CALL_MS = 8_000;
+  const budgetSignal = AbortSignal.timeout(Math.max(1, budgetMs));
   for (let i = 0; i < jobs.length; i += CONCURRENCY) {
     const left = budgetMs - (Date.now() - started);
     if (left < MIN_CALL_MS) break;
     const results = await Promise.all(
       jobs.slice(i, i + CONCURRENCY).map(async ({ site, findings }) => {
-        const explanations = await explainFindings(site, findings, language, { timeoutMs: left - 1_000 });
-        if (explanations.length > 0) await persistExplanations(site.id, explanations, language);
-        return explanations.length;
+        try {
+          throwIfAborted(budgetSignal);
+          const explanations = await explainFindings(site, findings, language, {
+            timeoutMs: Math.min(left - 1_000, budgetMs - (Date.now() - started)),
+            signal: budgetSignal,
+          });
+          throwIfAborted(budgetSignal);
+          if (explanations.length === 0) return 0;
+          const persisted = await persistExplanations(site.id, explanations, language, languageVersion, findings);
+          if (persisted.applied > explanations.length) throw new Error("translation RPC applied more findings than requested");
+          if (persisted.status !== "ok") {
+            log.info("translation RPC rejected stale or active-scan batch", { site: site.domain, status: persisted.status });
+          }
+          return persisted.applied;
+        } catch (error) {
+          log.warn("retranslate site batch failed", { site: site.domain, error: error instanceof Error ? error.message : String(error) });
+          return 0;
+        }
       }),
     );
     translated += results.reduce((a, b) => a + b, 0);
@@ -213,16 +316,6 @@ export async function retranslateAccount(
  * the next scan never retried. Without it the dashboard falls back to the
  * accurate deterministic title and fix text, and a retry happens next scan.
  */
-export async function clearExplanations(siteId: string, fingerprints: string[]): Promise<void> {
-  if (fingerprints.length === 0) return;
-  const { error } = await db()
-    .from("findings")
-    .update({ ai_title: null, ai_explanation: null, ai_remediation: null, ai_language: null })
-    .eq("site_id", siteId)
-    .in("fingerprint", fingerprints);
-  if (error) log.warn("diagnostician: clearing stale text failed", { error: error.message });
-}
-
 function stripFences(text: string): string {
   return text
     .trim()

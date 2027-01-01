@@ -18,6 +18,7 @@
 import { claude, MODEL } from "./anthropic";
 import { env } from "./env";
 import { log } from "./logger";
+import { throwIfAborted } from "./scan-lease-heartbeat";
 
 /**
  * Hard ceiling on one model call. Every caller runs inside a Vercel function
@@ -34,6 +35,7 @@ export const AI_TIMEOUT_MS = 25_000;
 export interface CompleteOptions {
   /** Overrides AI_TIMEOUT_MS — for callers with less time left. */
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 /** A caller may ask for less time than AI_TIMEOUT_MS, never for more. */
@@ -74,11 +76,13 @@ async function completeOpenrouter(
   prompt: string,
   maxTokens: number,
   timeoutMs: number,
+  callerSignal?: AbortSignal,
 ): Promise<CompletionResult> {
   const model = env.ai.openrouterModel;
-  // The signal covers reading the body too, not just the headers: a stream
-  // that stalls halfway is as fatal to the function budget as no answer.
-  const signal = AbortSignal.timeout(timeoutMs);
+  throwIfAborted(callerSignal);
+  // The combined signal covers reading the body too, not just the headers.
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = callerSignal ? AbortSignal.any([timeoutSignal, callerSignal]) : timeoutSignal;
   try {
     const res = await fetch(`${env.ai.openrouterBaseUrl}/chat/completions`, {
       method: "POST",
@@ -106,7 +110,8 @@ async function completeOpenrouter(
 
     return { text, provider: "openrouter", model };
   } catch (err) {
-    if (signal.aborted) throw new Error(`openrouter timed out after ${timeoutMs}ms`);
+    throwIfAborted(callerSignal);
+    if (timeoutSignal.aborted) throw new Error(`openrouter timed out after ${timeoutMs}ms`);
     throw err;
   }
 }
@@ -115,7 +120,9 @@ async function completeAnthropic(
   prompt: string,
   maxTokens: number,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<CompletionResult> {
+  throwIfAborted(signal);
   const res = await claude().messages.create(
     {
       model: MODEL,
@@ -124,8 +131,9 @@ async function completeAnthropic(
     },
     // No retries: a retry after a timeout would double the time spent, and the
     // next scan retries anyway.
-    { timeout: timeoutMs, maxRetries: 0 },
+    { timeout: timeoutMs, maxRetries: 0, signal },
   );
+  throwIfAborted(signal);
   const text = res.content.map((b) => (b.type === "text" ? b.text : "")).join("");
   return { text, provider: "anthropic", model: MODEL };
 }
@@ -136,9 +144,10 @@ export async function complete(
   options: CompleteOptions = {},
 ): Promise<CompletionResult> {
   const timeoutMs = effectiveTimeout(options);
+  throwIfAborted(options.signal);
   return resolveProvider() === "openrouter"
-    ? completeOpenrouter(prompt, maxTokens, timeoutMs)
-    : completeAnthropic(prompt, maxTokens, timeoutMs);
+    ? completeOpenrouter(prompt, maxTokens, timeoutMs, options.signal)
+    : completeAnthropic(prompt, maxTokens, timeoutMs, options.signal);
 }
 
 export function logProviderChoice(): void {

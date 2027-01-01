@@ -162,6 +162,44 @@ async function main() {
     check("successful repair clears the chain error", result.authorizationError, null);
   }
 
+  console.log("\nTLS scanner cancellation destroys the active handshake socket");
+  {
+    const controller = new AbortController();
+    let destroyed = 0;
+    let notifySocketReady!: () => void;
+    const socketReady = new Promise<void>((resolve) => { notifySocketReady = resolve; });
+    const connector = ((
+      _options: tls.ConnectionOptions,
+      _callback?: () => void,
+    ) => {
+      const socket = new EventEmitter() as unknown as tls.TLSSocket;
+      Object.defineProperties(socket, {
+        authorized: { value: false },
+        authorizationError: { value: null },
+      });
+      (socket as unknown as { getPeerCertificate: () => typeof sampleCert }).getPeerCertificate =
+        () => sampleCert;
+      (socket as unknown as { destroy: () => void }).destroy = () => { destroyed++; };
+      notifySocketReady();
+      return socket;
+    }) as typeof tls.connect;
+
+    const fetcher = createCertificateFetcher({
+      resolveTarget: (host) => resolvePublicTarget(host, async () => [
+        { address: "8.8.8.8", family: 4 },
+      ]),
+      connect: connector,
+    });
+    const pending = fetcher("scanner.example", undefined, { signal: controller.signal });
+    await socketReady;
+    controller.abort(new Error("test SSL cancellation"));
+
+    let rejected = false;
+    await pending.then(() => undefined, () => { rejected = true; });
+    check("SSL cancellation rejects the active certificate check", rejected, true);
+    check("SSL cancellation destroys the active TLS socket", destroyed, 1);
+  }
+
   console.log(failures === 0 ? "\nAll tests passed.\n" : `\n${failures} test(s) FAILED.\n`);
   process.exit(failures === 0 ? 0 : 1);
 }

@@ -6,7 +6,7 @@ import { MarketingShell } from "../_components/marketing-shell";
 export const metadata = {
   title: "Pricing — Paznic",
   description:
-    "Continuous website security monitoring from €0. Plain-language reports, no jargon.",
+    "Periodic website security checks on configured schedules, with plain-language findings and guidance.",
 };
 
 const ALL_CHECKS = Object.keys(CHECK_LABEL) as Array<keyof typeof CHECK_LABEL>;
@@ -40,8 +40,10 @@ export default function PricingPage() {
       <div style={{ textAlign: "center", maxWidth: 620, margin: "0 auto 40px" }}>
         <h1 style={{ fontSize: 32, margin: "0 0 12px" }}>Simple pricing</h1>
         <p style={{ color: colors.muted, fontSize: 17, margin: 0, lineHeight: 1.55 }}>
-          Every plan watches your site continuously and explains what it finds in plain language.
-          Start free — no card needed.
+          Configured schedules are weekly on Free, daily on Starter, and hourly on Pro. Scans may be
+          delayed; these are not guaranteed execution times or real-time monitoring. Starter and
+          Pro include AI explanations for eligible findings when processing completes. Free may
+          receive welcome explanations on its first scan. Start free — no card needed.
         </p>
       </div>
 
@@ -118,8 +120,8 @@ export default function PricingPage() {
                 <Check on>
                   {plan.maxSites} {plan.maxSites === 1 ? "website" : "websites"}
                 </Check>
-                <Check on={plan.aiExplanations}>Plain-language explanations &amp; fix steps</Check>
-                <Check on>Email alerts when something breaks</Check>
+                <Check on={plan.aiExplanations}>AI explanations for eligible findings</Check>
+                <Check on>Email alerts for selected changes</Check>
 
                 <li
                   style={{
@@ -133,7 +135,11 @@ export default function PricingPage() {
                 </li>
                 {ALL_CHECKS.map((c) => (
                   <Check key={c} on={plan.checks.includes(c)}>
-                    {CHECK_LABEL[c]}
+                    {c === "dns_email"
+                      ? "Selected email DNS records"
+                      : c === "cms_version"
+                        ? "CMS version signals"
+                        : CHECK_LABEL[c]}
                   </Check>
                 ))}
               </ul>
@@ -142,12 +148,20 @@ export default function PricingPage() {
         })}
       </div>
 
+      <p style={{ color: colors.muted, fontSize: 13, lineHeight: 1.6, margin: "14px 0 0" }}>
+        Email alerts may be sent for newly detected or changed red findings, or a score drop of 15
+        points or more, when an account email and email delivery are available. DNS checks cover MX
+        records, SPF and DMARC, and look for DKIM records at common selectors. Custom DKIM selectors
+        may not be detected. CMS checks look for publicly exposed WordPress, Joomla, or Drupal
+        version signals. Hidden, custom, or otherwise undetected setups may not be identified.
+      </p>
+
       <section style={{ ...card, marginTop: 32, padding: 24 }}>
         <h2 style={{ fontSize: 16, margin: "0 0 14px" }}>Questions people actually ask</h2>
         {[
           [
             "Do you touch my website?",
-            "No. Paznic only looks at your site from the outside, the same way any visitor's browser does. It never tries to log in, never tries to break in, and never changes anything. Before the first scan you also have to prove you own the domain.",
+            "No. HTTP-based website checks use bounded requests rather than a fully rendered browser. TLS and DNS checks inspect certificate and DNS signals directly. Paznic does not log in to or change your website. Sites added for ongoing account monitoring must complete domain ownership verification before monitored scans begin. The separate one-off public scan does not require account registration or domain verification.",
           ],
           [
             "I'm not technical. Is this useful to me?",
@@ -159,7 +173,7 @@ export default function PricingPage() {
           ],
           [
             "What happens on the free plan?",
-            "One site, checked weekly, with email alerts. Your first scan includes the full plain-language explanations so you can see what the paid plans give you every day.",
+            "One site on a configured weekly schedule. The first scan may include welcome explanations. Starter and Pro include AI explanations for eligible findings on later scans, though AI work can be skipped when time is short or unavailable if processing fails. Email alerts may be sent for newly detected or changed red findings, or a score drop of 15 points or more, when an account email and email delivery are available.",
           ],
         ].map(([q, a]) => (
           <div key={q} style={{ marginBottom: 16 }}>

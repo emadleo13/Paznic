@@ -11,6 +11,16 @@
 --     bypasses RLS. accounts.plan is written ONLY by the Stripe webhook.
 -- ════════════════════════════════════════════════════════════════════════════
 
+-- Bootstrap extension objects before defining functions that read cron/net.
+-- pg_cron is installed with its extension target in pg_catalog but exposes
+-- operational objects in cron; pg_net's extension target is extensions while
+-- its operational objects are exposed in net.
+create schema if not exists extensions;
+create extension if not exists pg_cron with schema pg_catalog;
+grant usage on schema cron to postgres;
+grant all privileges on all tables in schema cron to postgres;
+create extension if not exists pg_net with schema extensions;
+
 -- ── Enums ────────────────────────────────────────────────────────────────────
 do $$ begin
   create type plan_tier as enum ('free', 'starter', 'pro');

@@ -23,6 +23,7 @@ export const RO_HEADLINE: Record<string, string> = {
   "uptime:server_error": "site-ul returnează o eroare de server",
   "uptime:client_error": "pagina principală returnează o eroare",
   "uptime:slow": "site-ul răspunde foarte greu",
+  "headers:hsts_not_evaluated": "politica HSTS nu a putut fi evaluată deoarece răspunsul final a folosit HTTP",
   "ssl:expired": "certificatul SSL a EXPIRAT",
   "ssl:expiring_soon": "certificatul SSL expiră în mai puțin de 3 săptămâni",
   "ssl:hostname_mismatch": "certificatul SSL nu acoperă acest domeniu",
@@ -40,6 +41,14 @@ const RO_HEADER: Record<string, (header: string) => string> = {
   missing: (h) => `lipsește setarea de securitate ${h}`,
   weak: (h) => `setarea de securitate ${h} este configurată slab`,
   version_disclosure: (h) => `serverul își dezvăluie versiunea software (headerul ${h})`,
+  secure_missing: (h) => `cookie-urile ${h} nu au atributul Secure`,
+  httponly_missing: (h) => `cookie-urile de sesiune ${h} nu au atributul HttpOnly`,
+  samesite_none_without_secure: (h) => `cookie-urile ${h} cu SameSite=None nu au atributul Secure`,
+  samesite_invalid: (h) => `cookie-urile ${h} au o valoare SameSite invalidă`,
+  domain_mismatch: (h) => `atributul Domain al unor cookie-uri ${h} nu corespunde domeniului emitent`,
+  prefix_invalid: (h) => `unele cookie-uri ${h} nu respectă cerințele prefixului __Host- sau __Secure-`,
+  secure_origin_invalid: (h) => `cookie-urile Secure ${h} au fost emise prin HTTP`,
+  capture_incomplete: (h) => `verificarea cookie-urilor ${h} este incompletă`,
 };
 
 /** `content-security-policy` → `Content-Security-Policy` */
@@ -68,7 +77,9 @@ export function headline(findings: RawFinding[], language: Language): string {
 
   const red = facts.find((f) => f.severity === "red");
   if (red) return phrase(red, language);
-  const headerIssues = facts.filter((f) => f.check_type === "headers" && f.severity !== "green").length;
+  const headerIssues = facts.filter((f) =>
+    f.check_type === "headers" && f.severity !== "green" && !f.fingerprint.startsWith("header:set-cookie:"),
+  ).length;
   if (headerIssues >= 3) return headerCountHeadline(headerIssues, language);
   const email = facts.find((f) => f.check_type === "dns_email" && f.severity !== "green");
   if (email) return phrase(email, language);

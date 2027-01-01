@@ -129,6 +129,9 @@ export interface PublicStrings {
   noIssues: string;
   issuesFound: (count: number) => string;
   unreachable: string;
+  incomplete: string;
+  partialResultLabel: string;
+  notEvaluated: string;
   ok: string;
   issueCount: (count: number) => string;
   checkLabel: Record<SecurityCheckType, string>;
@@ -157,6 +160,9 @@ const enPublic: PublicStrings = {
   noIssues: "No issues found in these checks.",
   issuesFound: (n) => `We found ${n} issue${n === 1 ? "" : "s"}.`,
   unreachable: "We couldn't load this site at all — that alone is worth looking into.",
+  incomplete: "One or more checks could not be completed. This is a partial result and should be retried before drawing conclusions.",
+  partialResultLabel: "Partial result",
+  notEvaluated: "Not assessed",
   ok: "OK",
   issueCount: (n) => `${n} issue${n === 1 ? "" : "s"}`,
   checkLabel: {
@@ -197,6 +203,9 @@ const roPublic: PublicStrings = {
   noIssues: "Nu am găsit probleme la aceste verificări.",
   issuesFound: (n) => (n === 1 ? "Am găsit 1 problemă." : `Am găsit ${n} probleme.`),
   unreachable: "Nu am reușit deloc să încărcăm acest site — și asta singură merită verificată.",
+  incomplete: "Una sau mai multe verificări nu au putut fi finalizate. Acesta este un rezultat parțial și trebuie repetat înainte de a trage concluzii.",
+  partialResultLabel: "Rezultat parțial",
+  notEvaluated: "Neverificat",
   ok: "OK",
   issueCount: (n) => (n === 1 ? "1 problemă" : `${n} probleme`),
   checkLabel: {

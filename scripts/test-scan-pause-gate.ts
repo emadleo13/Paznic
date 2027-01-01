@@ -107,6 +107,88 @@ async function main(): Promise<void> {
 
     process.env.PAZNIC_SCAN_STARTS_PAUSED = "0";
     assert.equal(sentinel.areScanStartsPaused(), false);
+    // Regression: the HTTP route must preserve the status code produced by
+    // the database-coordinated on-demand scan contract.
+    const statusCases = [
+      { statusCode: 404, reasonCode: "site_or_account_missing", reason: "Site not found." },
+      { statusCode: 409, reasonCode: "already_leased", reason: "A scan is already running." },
+      { statusCode: 429, reasonCode: "manual_cooldown", reason: "Please wait before scanning again." },
+      { statusCode: 403, reasonCode: "site_not_verified", reason: "This site cannot be scanned yet." },
+    ] as const;
+
+    for (const testCase of statusCases) {
+      let lookupCallsForStatus = 0;
+      let scanCallsForStatus = 0;
+
+      const ownedSupabase = {
+        auth: {
+          getUser: async () => ({
+            data: { user: { id: "pause-test-user" } },
+          }),
+        },
+        from: (table: string) => {
+          assert.equal(table, "sites");
+          lookupCallsForStatus += 1;
+
+          return {
+            select: (columns: string) => {
+              assert.equal(columns, "id");
+
+              return {
+                eq: (column: string, value: string) => {
+                  assert.equal(column, "id");
+                  assert.equal(value, "test-site");
+
+                  return {
+                    maybeSingle: async () => ({
+                      data: { id: "test-site" },
+                      error: null,
+                    }),
+                  };
+                },
+              };
+            },
+          };
+        },
+      } as unknown as SupabaseClient;
+
+      const mappedPost = createScanPostHandler({
+        supabaseServer: async () => ownedSupabase,
+        scanSiteOnDemand: async () => {
+          scanCallsForStatus += 1;
+          return {
+            ok: false,
+            reason: testCase.reason,
+            reasonCode: testCase.reasonCode,
+            statusCode: testCase.statusCode,
+          };
+        },
+      });
+
+      const mappedResponse = await mappedPost(
+        new Request("https://paznic.invalid/api/sites/test-site/scan", {
+          method: "POST",
+        }),
+        { params: Promise.resolve({ id: "test-site" }) },
+      );
+
+      assert.equal(
+        mappedResponse.status,
+        testCase.statusCode,
+        `HTTP status should preserve ${testCase.statusCode}`,
+      );
+
+      const payload = await mappedResponse.json() as {
+        statusCode?: number;
+        reasonCode?: string;
+      };
+
+      assert.equal(payload.statusCode, testCase.statusCode);
+      assert.equal(payload.reasonCode, testCase.reasonCode);
+      assert.equal(lookupCallsForStatus, 1);
+      assert.equal(scanCallsForStatus, 1);
+    }
+
 
     console.log(
       "PASS: cron and internal on-demand paths pause; manual scan API returns 503 after auth and before site lookup or scanner execution."

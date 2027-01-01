@@ -9,13 +9,19 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "scan:local": "tsx scripts/scan-local.ts",
-    "test": "tsx scripts/test-verification-hardening.ts && tsx scripts/test-safe-network.ts && tsx scripts/test-http-safe-network.ts && tsx scripts/test-ssl-safe-network.ts && tsx scripts/test-aia-safe-network.ts && tsx scripts/test-diff.ts && tsx scripts/test-email-events.ts && tsx scripts/test-outreach.ts && tsx scripts/test-aia.ts && tsx scripts/test-uptime.ts && tsx scripts/test-share-views.ts && tsx scripts/test-confirmed-probe.ts && tsx scripts/test-selftest.ts && tsx scripts/test-cms.ts && tsx scripts/test-ssl.ts && tsx scripts/test-ai-timeout.ts && tsx scripts/test-invariants.ts && tsx scripts/test-watchman.ts && tsx scripts/test-scan-pause-gate.ts",
+    "test": "tsx scripts/test-verification-hardening.ts && tsx scripts/test-safe-network.ts && tsx scripts/test-http-safe-network.ts && tsx scripts/test-ssl-safe-network.ts && tsx scripts/test-aia-safe-network.ts && tsx scripts/test-diff.ts && tsx scripts/test-scan-snapshot.ts && tsx scripts/test-scan-finalization-payload.ts && tsx scripts/test-scan-coordination-adapter.ts && tsx scripts/test-scan-coordination-runtime.ts && tsx scripts/test-email-events.ts && tsx scripts/test-outreach.ts && tsx scripts/test-aia.ts && tsx scripts/test-uptime.ts && tsx scripts/test-share-views.ts && tsx scripts/test-confirmed-probe.ts && tsx scripts/test-selftest.ts && tsx scripts/test-cms.ts && tsx scripts/test-ssl.ts && tsx scripts/test-ai-timeout.ts && tsx scripts/test-invariants.ts && tsx scripts/test-watchman.ts && tsx scripts/test-scan-pause-gate.ts && tsx scripts/test-scanner-output-integrity.ts && tsx scripts/test-dmarc-policy-discovery.ts && tsx scripts/test-ssl-dkim-classification.ts && tsx scripts/test-security-headers-quality.ts && tsx scripts/test-cookie-security.ts",
+    "test:scan-coordination:db": "tsx scripts/test-scan-coordination-db.ts",
     "email:test": "tsx scripts/test-email.ts",
     "outreach": "tsx scripts/outreach.ts",
     "outreach:views": "tsx scripts/outreach-views.ts",
     "selftest": "tsx scripts/selftest.ts",
     "selftest:fix": "tsx scripts/selftest-autofix.ts",
-    "test:scan-pause-gate": "tsx scripts/test-scan-pause-gate.ts"
+    "test:scan-pause-gate": "tsx scripts/test-scan-pause-gate.ts",
+    "test:scanner-output-integrity": "tsx scripts/test-scanner-output-integrity.ts",
+    "test:dmarc-policy": "tsx scripts/test-dmarc-policy-discovery.ts",
+    "test:ssl-dkim-classification": "tsx scripts/test-ssl-dkim-classification.ts",
+    "test:security-headers": "tsx scripts/test-security-headers-quality.ts",
+    "test:cookie-security": "tsx scripts/test-cookie-security.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.39.0",
@@ -30,6 +36,7 @@
     "@types/node": "^20.16.5",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
+    "supabase": "3.7.0",
     "tsx": "^4.19.1",
     "typescript": "^5.5.4"
   },

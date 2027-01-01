@@ -311,6 +311,192 @@ async function main() {
     check("returned chain contains the fetched issuer", extra?.[0], issuer.toString());
   }
 
+  console.log("\nAIA abort destroys an in-flight TLS handshake socket");
+  {
+    const controller = new AbortController();
+    let destroyed = 0;
+    let notifySocketReady!: () => void;
+    const socketReady = new Promise<void>((resolve) => { notifySocketReady = resolve; });
+    const connector = ((
+      _options: tls.ConnectionOptions,
+      _callback?: () => void,
+    ) => {
+      const socket = new EventEmitter() as unknown as tls.TLSSocket;
+      Object.defineProperties(socket, {
+        authorized: { value: false },
+        authorizationError: { value: null },
+      });
+      (socket as unknown as { getPeerCertificate: () => tls.DetailedPeerCertificate }).getPeerCertificate =
+        () => ({} as tls.DetailedPeerCertificate);
+      (socket as unknown as { destroy: () => void }).destroy = () => { destroyed++; };
+      notifySocketReady();
+      return socket;
+    }) as typeof tls.connect;
+
+    const transport = createAiaTransport({
+      resolveTarget: (host) => resolvePublicTarget(host, async () => [
+        { address: "8.8.8.8", family: 4 },
+      ]),
+      tlsConnect: connector,
+      requestTimeoutMs: 500,
+      totalTimeoutMs: 1_000,
+    });
+    const pending = transport.completeChain(
+      "abort-handshake.example", 443, undefined, 800, controller.signal,
+    );
+    await socketReady;
+    controller.abort(new Error("test TLS cancellation"));
+
+    let rejected = false;
+    await pending.then(() => undefined, () => { rejected = true; });
+    check("TLS cancellation rejects chain repair", rejected, true);
+    check("TLS cancellation destroys the active socket", destroyed, 1);
+  }
+
+  console.log("\nAIA abort destroys an active issuer request and response");
+  {
+    const served = fixture("int-yr2.pem");
+    const peer = {
+      raw: served.raw,
+      fingerprint256: served.fingerprint256,
+      subject: { CN: "scanner.example" },
+      subjectaltname: "DNS:scanner.example",
+    } as unknown as tls.DetailedPeerCertificate;
+    const controller = new AbortController();
+    let requestDestroyed = 0;
+    let responseDestroyed = 0;
+    let notifyResponseReady!: () => void;
+    const responseReady = new Promise<void>((resolve) => { notifyResponseReady = resolve; });
+
+    const issuerGet = ((
+      _url: URL,
+      _options: Parameters<AiaGet>[1],
+      callback: Parameters<AiaGet>[2],
+    ) => {
+      const request = new EventEmitter() as unknown as ClientRequest;
+      (request as unknown as { destroy: () => ClientRequest }).destroy = () => {
+        requestDestroyed++;
+        return request;
+      };
+      const response = Object.assign(new EventEmitter(), {
+        statusCode: 200,
+        headers: {},
+        resume: () => undefined,
+        destroy: () => { responseDestroyed++; },
+      }) as unknown as IncomingMessage;
+      queueMicrotask(() => {
+        callback(response);
+        notifyResponseReady();
+      });
+      return request;
+    }) as AiaGet;
+
+    const connector = fakeTlsConnect(() => ({
+      authorized: false,
+      authorizationError: "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+      peer,
+    }));
+    const transport = createAiaTransport({
+      resolveTarget: (host) => resolvePublicTarget(host, async () => [
+        { address: "8.8.8.8", family: 4 },
+      ]),
+      tlsConnect: connector.connect,
+      httpGet: issuerGet,
+      requestTimeoutMs: 1_000,
+      totalTimeoutMs: 2_000,
+    });
+
+    const pending = transport.completeChain(
+      "scanner.example", 443, undefined, 1_800, controller.signal,
+    );
+    await responseReady;
+    controller.abort(new Error("test issuer download cancellation"));
+
+    let rejected = false;
+    await pending.then(() => undefined, () => { rejected = true; });
+    check("issuer download cancellation rejects chain repair", rejected, true);
+    check("issuer cancellation destroys the ClientRequest", requestDestroyed, 1);
+    check("issuer cancellation destroys the active response", responseDestroyed, 1);
+  }
+
+  console.log("\nAIA concurrent callers own independent in-flight handshakes and cache only settled results");
+  {
+    const firstController = new AbortController();
+    let connectCalls = 0;
+    let firstDestroyed = 0;
+    let secondDestroyed = 0;
+    let notifyFirstReady!: () => void;
+    let notifySecondReady!: () => void;
+    let finishSecondHandshake!: () => void;
+    const firstReady = new Promise<void>((resolve) => { notifyFirstReady = resolve; });
+    const secondReady = new Promise<void>((resolve) => { notifySecondReady = resolve; });
+
+    const connector = ((
+      _options: tls.ConnectionOptions,
+      callback?: () => void,
+    ) => {
+      connectCalls++;
+      const call = connectCalls;
+      const socket = new EventEmitter() as unknown as tls.TLSSocket;
+      Object.defineProperties(socket, {
+        authorized: { value: call === 2 },
+        authorizationError: { value: null },
+      });
+      (socket as unknown as { getPeerCertificate: () => tls.DetailedPeerCertificate }).getPeerCertificate =
+        () => ({} as tls.DetailedPeerCertificate);
+      (socket as unknown as { destroy: () => void }).destroy = () => {
+        if (call === 1) firstDestroyed++;
+        else secondDestroyed++;
+      };
+      if (call === 1) notifyFirstReady();
+      if (call === 2) {
+        finishSecondHandshake = () => callback?.();
+        notifySecondReady();
+      }
+      return socket;
+    }) as typeof tls.connect;
+
+    const transport = createAiaTransport({
+      resolveTarget: (host) => resolvePublicTarget(host, async () => [
+        { address: "8.8.8.8", family: 4 },
+      ]),
+      tlsConnect: connector,
+      requestTimeoutMs: 500,
+      totalTimeoutMs: 1_000,
+    });
+
+    const first = transport.completeChain(
+      "shared-cache.example", 443, undefined, 1_000, firstController.signal,
+    );
+    await firstReady;
+    const second = transport.completeChain("shared-cache.example", 443, undefined, 1_000);
+    const secondStarted = await Promise.race([
+      secondReady.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 250)),
+    ]);
+    check("second caller opens its own in-flight TLS handshake", secondStarted, true);
+
+    firstController.abort(new Error("cancel only first caller"));
+    let firstRejected = false;
+    await first.then(() => undefined, () => { firstRejected = true; });
+    check("first caller is independently cancelled", firstRejected, true);
+    check("first caller socket is destroyed", firstDestroyed, 1);
+
+    if (secondStarted) {
+      finishSecondHandshake();
+      const secondResult = await second;
+      check("second caller completes after first caller aborts", secondResult, []);
+      check("second caller socket is destroyed after completion", secondDestroyed, 1);
+      check("both callers created independent sockets", connectCalls, 2);
+      const cachedResult = await transport.completeChain("shared-cache.example", 443, undefined, 1_000);
+      check("settled successful result is returned from cache", cachedResult, []);
+      check("cache hit opens no additional TLS socket", connectCalls, 2);
+    } else {
+      await second.then(() => undefined, () => undefined);
+      check("second caller was not coupled to first caller cancellation", false, true);
+    }
+  }
+
   console.log(failures === 0 ? "\nAll tests passed.\n" : `\n${failures} test(s) FAILED.\n`);
   process.exit(failures === 0 ? 0 : 1);
 }

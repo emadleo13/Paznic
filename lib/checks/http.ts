@@ -8,10 +8,12 @@
  * returned as an HttpProbe result.
  */
 
-import http from "node:http";
+import http, { type IncomingHttpHeaders } from "node:http";
 import https from "node:https";
 import net from "node:net";
 import { UA } from "../bot";
+import { parseSetCookieHeader, type CookieObservation } from "./cookie-headers";
+import { awaitWithAbort, throwIfAborted } from "../scan-lease-heartbeat";
 import {
   completeChain,
   getDefaultTrustedCaCertificates,
@@ -30,23 +32,42 @@ if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === "function") {
   net.setDefaultAutoSelectFamilyAttemptTimeout(2_000);
 }
 
+/** Node keeps repeated Set-Cookie fields as an array; never comma-join them. */
+export function extractSetCookieHeaders(headers: IncomingHttpHeaders): string[] {
+  const raw = headers["set-cookie"];
+  if (Array.isArray(raw)) return [...raw];
+  return typeof raw === "string" ? [raw] : [];
+}
+
 export interface HttpProbe {
   ok: boolean;
   /** Final URL after redirects (when ok). */
   url: string;
   status: number | null;
-  /** Response headers, lower-cased keys. */
+  /** Non-cookie response headers, lower-cased keys. Set-Cookie is separate. */
   headers: Record<string, string>;
   /** First chunk of the body (capped) — enough for <meta generator> etc. */
   body: string;
   latencyMs: number;
+  /**
+   * Redacted Set-Cookie attributes observed on every response hop. Cookie values
+   * are discarded during capture and must never be added to findings or logs.
+   */
+  cookies?: CookieObservation[];
+  /** Cookie response fields omitted after the bounded capture limit. */
+  cookieCaptureTruncated?: boolean;
+  /** Malformed Set-Cookie fields that could not be safely parsed. */
+  cookieParseFailures?: number;
   /** Network-level error string when the request itself failed. */
   error: string | null;
 }
 
 export interface RawHttpResponse {
   status: number;
+  /** Non-cookie response headers; Set-Cookie fields are kept in setCookies. */
   headers: Record<string, string>;
+  /** Individual Set-Cookie field values; never comma-joined. */
+  setCookies?: string[];
   body: string;
 }
 
@@ -54,18 +75,22 @@ export interface RawHttpResponse {
 export interface RawHttpOptions {
   /** Return the first redirect response instead of following it. */
   followRedirects?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface RawHttpDependencies {
   resolveTarget(hostname: string): Promise<PinnedTarget>;
-  request(target: URL, pinned: PinnedTarget, timeoutMs: number, ca?: string[]): Promise<RawHttpResponse>;
-  completeChain?(host: string, port: number, pinned: PinnedTarget, budgetMs: number): Promise<string[] | null>;
+  request(target: URL, pinned: PinnedTarget, timeoutMs: number, ca?: string[], signal?: AbortSignal): Promise<RawHttpResponse>;
+  completeChain?(host: string, port: number, pinned: PinnedTarget, budgetMs: number, signal?: AbortSignal): Promise<string[] | null>;
+  /** Injectable TCP probe connector for deterministic cancellation tests. */
+  connectProbe?: typeof net.connect;
 }
 
 const TIMEOUT_MS = 15_000;
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_REDIRECTS = 5;
 const CONNECT_PROBE_MS = 3_000;
+const MAX_CAPTURED_SET_COOKIE_FIELDS = 100;
 
 /** A timeout on HTTP where the pinned TCP port still accepts connections. */
 export const ERR_SLOW_NO_RESPONSE = "SLOW_NO_RESPONSE";
@@ -87,7 +112,7 @@ export async function rawHttp(
     {
       resolveTarget: (hostname) => resolvePublicTarget(hostname),
       request: requestOnce,
-      completeChain: (host, port, pinned, budgetMs) => completeChain(host, port, pinned, budgetMs),
+      completeChain: (host, port, pinned, budgetMs, signal) => completeChain(host, port, pinned, budgetMs, signal),
     },
     options,
   );
@@ -105,10 +130,20 @@ export async function rawHttpWithDependencies(
   options: RawHttpOptions = {},
 ): Promise<HttpProbe> {
   const started = Date.now();
+  throwIfAborted(options.signal);
   const deadlineMs = Number.isFinite(timeoutMs)
     ? Math.max(1, Math.min(TIMEOUT_MS, timeoutMs))
     : TIMEOUT_MS;
   let target: URL;
+  const capturedCookies: CookieObservation[] = [];
+  let setCookieFieldsSeen = 0;
+  let cookieCaptureTruncated = false;
+  let cookieParseFailures = 0;
+  const cookieCapture = () => ({
+    cookies: capturedCookies,
+    cookieCaptureTruncated,
+    cookieParseFailures,
+  });
 
   try {
     target = parseHttpUrl(url);
@@ -119,25 +154,27 @@ export async function rawHttpWithDependencies(
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
     const remainingMs = deadlineMs - (Date.now() - started);
     if (remainingMs <= 0) {
-      return failedProbe(target.toString(), started, timeoutError(deadlineMs));
+      return failedProbe(target.toString(), started, timeoutError(deadlineMs), cookieCapture());
     }
 
     let pinned: PinnedTarget;
     try {
-      pinned = await withTimeout(dependencies.resolveTarget(target.hostname), remainingMs);
+      pinned = await withTimeout(awaitWithAbort(dependencies.resolveTarget(target.hostname), options.signal), remainingMs);
     } catch (error) {
-      return failedProbe(target.toString(), started, errorString(error));
+      throwIfAborted(options.signal);
+      return failedProbe(target.toString(), started, errorString(error), cookieCapture());
     }
 
     const requestBudgetMs = deadlineMs - (Date.now() - started);
     if (requestBudgetMs <= 0) {
-      return failedProbe(target.toString(), started, timeoutError(deadlineMs));
+      return failedProbe(target.toString(), started, timeoutError(deadlineMs), cookieCapture());
     }
 
     let response: RawHttpResponse;
     try {
-      response = await dependencies.request(target, pinned, requestBudgetMs);
+      response = await awaitWithAbort(dependencies.request(target, pinned, requestBudgetMs, undefined, options.signal), options.signal);
     } catch (error) {
+      throwIfAborted(options.signal);
       const code = errorCode(error);
       const needsChainRepair =
         target.protocol === "https:" &&
@@ -150,13 +187,15 @@ export async function rawHttpWithDependencies(
         const repairBudgetMs = deadlineMs - (Date.now() - started);
         if (repairBudgetMs > 0) {
           try {
-            extra = await dependencies.completeChain!(
+            extra = await awaitWithAbort(dependencies.completeChain!(
               pinned.hostname,
               effectivePort(target),
               pinned,
               repairBudgetMs,
-            );
+              options.signal,
+            ), options.signal);
           } catch {
+            throwIfAborted(options.signal);
             extra = null;
           }
         }
@@ -164,27 +203,42 @@ export async function rawHttpWithDependencies(
         const retryBudgetMs = deadlineMs - (Date.now() - started);
         if (extra !== null && retryBudgetMs > 0) {
           try {
-            response = await dependencies.request(
+            response = await awaitWithAbort(dependencies.request(
               target,
               pinned,
               retryBudgetMs,
               [...getDefaultTrustedCaCertificates(), ...extra],
-            );
+              options.signal,
+            ), options.signal);
           } catch (repairError) {
-            return failedProbe(target.toString(), started, errorString(repairError));
+            throwIfAborted(options.signal);
+            return failedProbe(target.toString(), started, errorString(repairError), cookieCapture());
           }
         } else {
-          return failedProbe(target.toString(), started, errorString(error));
+          return failedProbe(target.toString(), started, errorString(error), cookieCapture());
         }
       } else {
         const timedOut = code === "ETIMEDOUT" || code === "ESOCKETTIMEDOUT";
         const errorText = timedOut
-          ? (await acceptsConnections(pinned, effectivePort(target)))
+          ? (await awaitWithAbort(acceptsConnections(pinned, effectivePort(target), options.signal, dependencies.connectProbe), options.signal))
             ? ERR_SLOW_NO_RESPONSE
             : timeoutError(deadlineMs)
           : errorString(error);
-        return failedProbe(target.toString(), started, errorText);
+        return failedProbe(target.toString(), started, errorText, cookieCapture());
       }
+    }
+
+    // Capture only after the initial request / optional AIA retry has settled,
+    // so cookies from the response actually used for this hop are retained.
+    for (const rawCookie of response.setCookies ?? []) {
+      setCookieFieldsSeen += 1;
+      if (setCookieFieldsSeen > MAX_CAPTURED_SET_COOKIE_FIELDS) {
+        cookieCaptureTruncated = true;
+        continue;
+      }
+      const parsed = parseSetCookieHeader(rawCookie, target.toString(), response.status);
+      if (parsed) capturedCookies.push(parsed);
+      else cookieParseFailures += 1;
     }
 
     const location = response.headers.location;
@@ -194,7 +248,10 @@ export async function rawHttpWithDependencies(
           ok: true,
           url: target.toString(),
           status: response.status,
-          headers: response.headers,
+          headers: headersWithoutSetCookie(response.headers),
+          cookies: capturedCookies,
+          cookieCaptureTruncated,
+          cookieParseFailures,
           body: response.body,
           latencyMs: Date.now() - started,
           error: null,
@@ -202,7 +259,7 @@ export async function rawHttpWithDependencies(
       }
 
       if (redirects === MAX_REDIRECTS) {
-        return failedProbe(target.toString(), started, "ERR_TOO_MANY_REDIRECTS");
+        return failedProbe(target.toString(), started, "ERR_TOO_MANY_REDIRECTS", cookieCapture());
       }
 
       try {
@@ -210,7 +267,7 @@ export async function rawHttpWithDependencies(
         // loop iteration. No request follows a Location automatically.
         target = parseHttpUrl(new URL(location, target).toString());
       } catch (error) {
-        return failedProbe(target.toString(), started, errorString(error));
+        return failedProbe(target.toString(), started, errorString(error), cookieCapture());
       }
       continue;
     }
@@ -219,14 +276,17 @@ export async function rawHttpWithDependencies(
       ok: true,
       url: target.toString(),
       status: response.status,
-      headers: response.headers,
+      headers: headersWithoutSetCookie(response.headers),
+      cookies: capturedCookies,
+      cookieCaptureTruncated,
+      cookieParseFailures,
       body: response.body,
       latencyMs: Date.now() - started,
       error: null,
     };
   }
 
-  return failedProbe(target.toString(), started, "ERR_TOO_MANY_REDIRECTS");
+  return failedProbe(target.toString(), started, "ERR_TOO_MANY_REDIRECTS", cookieCapture());
 }
 
 function parseHttpUrl(input: string): URL {
@@ -267,12 +327,28 @@ function isRedirect(status: number): boolean {
   return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
 }
 
-function failedProbe(url: string, started: number, error: string): HttpProbe {
+function headersWithoutSetCookie(headers: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers).filter(([key]) => key.toLowerCase() !== "set-cookie"),
+  );
+}
+
+function failedProbe(
+  url: string,
+  started: number,
+  error: string,
+  capture: { cookies: CookieObservation[]; cookieCaptureTruncated: boolean; cookieParseFailures: number } = {
+    cookies: [], cookieCaptureTruncated: false, cookieParseFailures: 0,
+  },
+): HttpProbe {
   return {
     ok: false,
     url,
     status: null,
     headers: {},
+    cookies: capture.cookies,
+    cookieCaptureTruncated: capture.cookieCaptureTruncated,
+    cookieParseFailures: capture.cookieParseFailures,
     body: "",
     latencyMs: Date.now() - started,
     error,
@@ -284,7 +360,9 @@ function requestOnce(
   pinned: PinnedTarget,
   timeoutMs: number,
   ca?: string[],
+  signal?: AbortSignal,
 ): Promise<RawHttpResponse> {
+  throwIfAborted(signal);
   if (timeoutMs <= 0) {
     return Promise.reject(Object.assign(new Error("request deadline exceeded"), { code: "ETIMEDOUT" }));
   }
@@ -298,7 +376,14 @@ function requestOnce(
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       fn();
+    };
+
+    const onAbort = () => {
+      const reason = signal?.reason instanceof Error ? signal.reason : new Error("HTTP probe cancelled");
+      req.destroy(reason);
+      settle(() => reject(reason));
     };
 
     const req = client.get(
@@ -316,10 +401,11 @@ function requestOnce(
       (res) => {
         const headers: Record<string, string> = {};
         for (const [key, value] of Object.entries(res.headers)) {
-          if (value !== undefined) {
+          if (value !== undefined && key.toLowerCase() !== "set-cookie") {
             headers[key.toLowerCase()] = Array.isArray(value) ? value.join(", ") : value;
           }
         }
+        const setCookies = extractSetCookieHeaders(res.headers);
 
         const chunks: Buffer[] = [];
         let size = 0;
@@ -327,6 +413,7 @@ function requestOnce(
           const response: RawHttpResponse = {
             status: res.statusCode ?? 0,
             headers,
+            setCookies,
             body: Buffer.concat(chunks).subarray(0, MAX_BODY_BYTES).toString("utf8"),
           };
           settle(() => resolve(response));
@@ -358,6 +445,8 @@ function requestOnce(
       req.destroy(Object.assign(new Error(`timeout after ${timeoutMs}ms`), { code: "ETIMEDOUT" }));
     }, timeoutMs);
     req.once("error", (error) => settle(() => reject(error)));
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
   });
 }
 
@@ -365,35 +454,69 @@ function requestOnce(
  * The HTTP request timed out. Check the same already-vetted IP — never resolve
  * the hostname again here, because that would re-open a DNS-rebinding window.
  */
-async function acceptsConnections(pinned: PinnedTarget, port: number): Promise<boolean> {
+async function acceptsConnections(
+  pinned: PinnedTarget,
+  port: number,
+  signal?: AbortSignal,
+  connect: typeof net.connect = net.connect,
+): Promise<boolean> {
+  throwIfAborted(signal);
   const addresses = pinned.addresses ?? [{ address: pinned.address, family: pinned.family }];
-  const attempts = addresses.map((address) => connectToPinnedAddress(address, port));
+  // Each probe owns its sockets. A successful probe cancels the remaining
+  // address attempts; scan cancellation cancels every outstanding attempt.
+  const localController = new AbortController();
+  const probeSignal = signal
+    ? AbortSignal.any([signal, localController.signal])
+    : localController.signal;
+  const attempts = addresses.map((address) => connectToPinnedAddress(address, port, probeSignal, connect));
   try {
     await Promise.any(attempts);
     return true;
   } catch {
+    throwIfAborted(signal);
     return false;
+  } finally {
+    localController.abort(new Error("connection probe finished"));
   }
 }
 
 function connectToPinnedAddress(
   address: { address: string; family: 4 | 6 },
   port: number,
+  signal?: AbortSignal,
+  connect: typeof net.connect = net.connect,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
+    throwIfAborted(signal);
     let settled = false;
-    const socket = net.connect({ host: address.address, family: address.family, port });
+    const socket = connect({ host: address.address, family: address.family, port });
     const timer = setTimeout(() => done(false), CONNECT_PROBE_MS);
 
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
     const done = (connected: boolean) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       socket.destroy();
       if (connected) resolve();
       else reject(new Error("pinned address did not accept a connection"));
     };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      socket.destroy();
+      reject(signal?.reason instanceof Error ? signal.reason : new Error("connection probe cancelled"));
+    };
 
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
     socket.once("connect", () => done(true));
     socket.once("timeout", () => done(false));
     socket.once("error", () => done(false));

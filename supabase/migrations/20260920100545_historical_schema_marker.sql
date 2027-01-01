@@ -1,0 +1,5 @@
+-- Historical migration marker.
+-- This version is already recorded in Paznic Production.
+-- Its schema effects are included in 20261215_01_schema_baseline.sql.
+-- Intentionally contains no executable SQL.
+-- Do not restore or replay the historical DDL here.

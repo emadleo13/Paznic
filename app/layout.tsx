@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 
 const TITLE = "Paznic — Website Health & Security";
 const DESCRIPTION =
-  "Paznic watches your website around the clock, finds security issues before attackers do, and explains them in plain language.";
+  "Paznic runs periodic checks of selected public website and domain signals, with plain-language guidance for detected findings.";
 const SITE_URL = process.env.APP_URL ?? "https://paznic.eu";
 
 // Open Graph / Twitter tags decide what a link to this site looks like when it
@@ -20,7 +20,7 @@ export const metadata: Metadata = {
     siteName: "Paznic",
     title: "Site-ul firmei tale e în siguranță?",
     description:
-      "Verificare gratuită în 10 secunde: certificat SSL, setări de securitate și dacă cineva poate trimite emailuri în numele domeniului tău. Fără cont, fără instalare.",
+      "Verificare gratuită a unor semnale de securitate ale site-ului: certificat SSL, setări de securitate și DNS pentru email. Fără cont, fără instalare.",
     url: SITE_URL,
     locale: "ro_RO",
     images: [{ url: "/og.png", width: 1200, height: 630, alt: "Paznic — verificare gratuită a site-ului" }],
@@ -28,7 +28,7 @@ export const metadata: Metadata = {
   twitter: {
     card: "summary_large_image",
     title: "Site-ul firmei tale e în siguranță?",
-    description: "Verificare gratuită în 10 secunde. Fără cont, fără instalare.",
+    description: "Verificare gratuită a unor semnale de securitate ale site-ului. Fără cont, fără instalare.",
     images: ["/og.png"],
   },
   icons: { icon: "/shield.png" },

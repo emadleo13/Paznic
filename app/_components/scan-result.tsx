@@ -4,10 +4,14 @@ import { tPublic } from "@/lib/i18n";
 import type { Language } from "@/lib/i18n";
 import { PUBLIC_CHECKS } from "@/lib/plans";
 
-export type CheckSummary = { issues: number; worst: "green" | "yellow" | "red" };
+export type CheckSummary = {
+  issues: number;
+  worst: "green" | "yellow" | "red";
+  status?: "not_evaluated";
+};
 export type ScanResult = {
   domain: string;
-  reachable: boolean;
+  reachable: boolean | null;
   score: number;
   issues: number;
   by_check: Record<string, CheckSummary>;
@@ -41,13 +45,15 @@ export function ScanResultCard({
   language?: Language;
 }) {
   const s = tPublic(language);
+  const hasNotEvaluated = Object.values(result.by_check).some((check) => check.status === "not_evaluated");
+  const partial = hasNotEvaluated || result.reachable === null;
 
   return (
     <div style={{ ...card, textAlign: "left" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
         <div style={{ textAlign: "center", minWidth: 84 }}>
           <div
-            style={{ fontSize: 40, fontWeight: 700, color: scoreColor(result.score), lineHeight: 1 }}
+            style={{ fontSize: 40, fontWeight: 700, color: partial ? colors.faint : scoreColor(result.score), lineHeight: 1 }}
           >
             {result.score}
           </div>
@@ -57,14 +63,16 @@ export function ScanResultCard({
         </div>
         <div>
           <div style={{ fontSize: 17, fontWeight: 600 }}>
-            {result.domain} — {s.scoreWord(result.score)}
+            {result.domain} — {partial ? s.partialResultLabel : s.scoreWord(result.score)}
           </div>
           <div style={{ fontSize: 14, color: colors.muted, marginTop: 3 }}>
-            {result.reachable
-              ? result.issues === 0
-                ? s.noIssues
-                : s.issuesFound(result.issues)
-              : s.unreachable}
+            {result.reachable === false
+              ? s.unreachable
+              : result.reachable === null || hasNotEvaluated
+                ? s.incomplete
+                : result.issues === 0
+                  ? s.noIssues
+                  : s.issuesFound(result.issues)}
           </div>
         </div>
       </div>
@@ -73,16 +81,17 @@ export function ScanResultCard({
         {ORDER.map((key) => {
           const c = result.by_check[key];
           if (!c) return null;
-          const clean = c.issues === 0;
+          const notEvaluated = c.status === "not_evaluated";
+          const clean = c.issues === 0 && !notEvaluated;
           return (
             <div
               key={key}
               style={{ display: "flex", alignItems: "center", gap: 10, padding: "6px 0", fontSize: 14 }}
             >
-              <span aria-hidden>{clean ? "🟢" : c.worst === "red" ? "🔴" : "🟡"}</span>
-              <span style={{ color: clean ? colors.muted : colors.text }}>{s.checkLabel[key]}</span>
+              <span aria-hidden>{notEvaluated ? "⚪" : clean ? "🟢" : c.worst === "red" ? "🔴" : "🟡"}</span>
+              <span style={{ color: clean || notEvaluated ? colors.muted : colors.text }}>{s.checkLabel[key]}</span>
               <span style={{ marginLeft: "auto", color: colors.faint, fontSize: 13 }}>
-                {clean ? s.ok : s.issueCount(c.issues)}
+                {notEvaluated ? s.notEvaluated : clean ? s.ok : s.issueCount(c.issues)}
               </span>
             </div>
           );
@@ -91,7 +100,7 @@ export function ScanResultCard({
 
       <div style={{ marginTop: 16, borderTop: `1px solid ${colors.border}`, paddingTop: 14 }}>
         <p style={{ fontSize: 14, color: colors.muted, margin: "0 0 12px", lineHeight: 1.55 }}>
-          {result.issues > 0 ? s.withheld : s.allClean}
+          {partial ? s.incomplete : result.issues > 0 ? s.withheld : s.allClean}
         </p>
         <Link
           href={signupHref(language)}

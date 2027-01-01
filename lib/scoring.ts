@@ -39,7 +39,13 @@ export function computeScore(findings: Scorable[]): number {
     total += cap === undefined ? penalty : Math.min(penalty, cap);
   }
 
-  return Math.max(0, 100 - total);
+  const calculated = Math.max(0, 100 - total);
+  // Per-check caps can otherwise turn a red finding (for example one missing
+  // SPF policy) into an 85/100 "good" score. Preserve the cap's dampening, but
+  // keep every active red finding out of the green score band.
+  return findings.some((finding) => finding.severity === "red")
+    ? Math.min(calculated, 84)
+    : calculated;
 }
 
 export function scoreLabel(score: number): "good" | "needs attention" | "at risk" {

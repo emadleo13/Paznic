@@ -8,34 +8,34 @@ import { CHECK_LABEL } from "@/lib/plans";
 export const metadata = {
   title: "Paznic — a guardian for your website",
   description:
-    "Paznic watches your website around the clock, finds security problems before attackers do, and explains them in plain language — with the exact steps to fix them.",
+    "Paznic runs periodic checks of selected public website and domain signals, with plain-language guidance for detected findings.",
 };
 
 const WHAT_WE_CHECK: Array<{ icon: string; title: string; body: string }> = [
   {
     icon: "🔒",
     title: CHECK_LABEL.ssl,
-    body: "We warn you weeks before your certificate expires — not on the morning every visitor starts seeing a red security warning.",
+    body: "Certificate checks flag expiry within 21 days and mark expiry within 7 days as urgent. Scan timing may vary.",
   },
   {
     icon: "🟢",
     title: CHECK_LABEL.uptime,
-    body: "If your site goes down or slows to a crawl, you hear it from us instead of from a customer who couldn't reach you.",
+    body: "Checks whether the site responds, its HTTP status, and response time.",
   },
   {
     icon: "🛡️",
     title: CHECK_LABEL.headers,
-    body: "The invisible settings that stop attackers from hijacking your pages or framing your site to trick your visitors.",
+    body: "Selected headers can help browsers apply protections such as safer connections and protection against framing. They do not stop every attack.",
   },
   {
     icon: "✉️",
     title: CHECK_LABEL.dns_email,
-    body: "Without SPF, DKIM and DMARC, anyone can send email that looks like it came from your business. We check all three.",
+    body: "Checks MX records, SPF and DMARC, and looks for DKIM records at common selectors. Custom DKIM selectors may not be detected.",
   },
   {
     icon: "🧩",
     title: CHECK_LABEL.cms_version,
-    body: "An old WordPress version is the single most common way small business sites get hacked. We spot it from the outside.",
+    body: "Looks for publicly exposed WordPress, Joomla, or Drupal version signals. Hidden, custom, or otherwise undetected setups may not be identified.",
   },
 ];
 
@@ -54,11 +54,11 @@ export default function HomePage() {
           />
 
           <h1 style={{ fontSize: 36, lineHeight: 1.15, margin: "28px 0 16px" }}>
-            A guardian watching your website, around the clock.
+            A clearer view of your website&apos;s security signals.
           </h1>
           <p style={{ fontSize: 18, color: colors.muted, margin: "0 0 8px", lineHeight: 1.6 }}>
-            Paznic finds security problems on your site before an attacker does — then explains each
-            one in ordinary language and shows you exactly how to fix it.
+            Paznic runs periodic checks of selected public website and domain signals. It reports
+            detected findings and offers guidance to help you decide what to address next.
           </p>
           <p style={{ fontSize: 15, color: colors.faint, margin: "0 0 30px" }}>
             Built for businesses that don&apos;t have an IT department.
@@ -100,8 +100,8 @@ export default function HomePage() {
             </div>
             <p style={{ color: colors.muted, fontSize: 14, margin: "10px 0 0", lineHeight: 1.6 }}>
               The security certificate that puts the padlock next to your address expires in three
-              days. Once it does, every visitor will see a full-page browser warning telling them
-              your site is unsafe, and most will leave immediately.
+              days. An expired certificate may cause browsers to show a security warning. Contact
+              your hosting provider about renewal before the expiry date.
             </p>
             <p style={{ fontSize: 14, margin: "12px 0 0", lineHeight: 1.6 }}>
               <strong style={{ color: colors.faint, fontSize: 12, letterSpacing: 1 }}>
@@ -111,7 +111,7 @@ export default function HomePage() {
               <span style={{ color: colors.text }}>
                 1. Contact your hosting provider today and ask them to renew the SSL certificate.
                 2. If you use Let&apos;s Encrypt, check that auto-renewal is still running.
-                3. Reload your dashboard tomorrow to confirm the new expiry date.
+                3. Review the certificate status after your next scan.
               </span>
             </p>
           </div>
@@ -124,7 +124,7 @@ export default function HomePage() {
         <section style={{ marginTop: 64 }}>
           <h2 style={{ fontSize: 24, textAlign: "center", margin: "0 0 8px" }}>What Paznic watches</h2>
           <p style={{ textAlign: "center", color: colors.muted, margin: "0 0 26px" }}>
-            Five checks, run continuously. The free plan includes the first four.
+            Five check groups on configured schedules. The free plan includes the first four.
           </p>
           <div
             style={{
@@ -145,6 +145,10 @@ export default function HomePage() {
               </div>
             ))}
           </div>
+          <p style={{ color: colors.muted, fontSize: 13, lineHeight: 1.6, margin: "14px 0 0" }}>
+            Email alerts may be sent for newly detected or changed red findings, or a score drop of
+            15 points or more, when an account email and email delivery are available.
+          </p>
         </section>
 
         {/* ── The honest promise ───────────────────────────────────────── */}
@@ -152,14 +156,14 @@ export default function HomePage() {
           <h2 style={{ fontSize: 20, margin: "0 0 12px" }}>What Paznic is — and what it isn&apos;t</h2>
           <p style={{ color: colors.muted, fontSize: 15, lineHeight: 1.65, margin: "0 0 12px" }}>
             Paznic is an <strong style={{ color: colors.text }}>early-warning system</strong>, not a
-            shield. It watches your site from the outside, exactly the way a visitor&apos;s browser
-            does. It never tries to log in, never tries to break in, and never changes anything on
-            your site.
+            shield. HTTP-based website checks use bounded requests rather than a fully rendered
+            browser. TLS and DNS checks inspect certificate and DNS signals directly. Paznic does
+            not log in to or change your website.
           </p>
           <p style={{ color: colors.muted, fontSize: 15, lineHeight: 1.65, margin: 0 }}>
-            Before the first scan runs, you prove the domain is yours with a DNS record or a file
-            upload. We won&apos;t scan a site whose owner hasn&apos;t asked us to — that&apos;s a
-            line we don&apos;t cross.
+            For ongoing monitoring, sites added to an account must complete domain ownership
+            verification before monitored scans begin. A separate one-off public scan can check a
+            submitted domain without account registration or domain verification.
           </p>
         </section>
 
@@ -171,10 +175,10 @@ export default function HomePage() {
         {/* ── Closing CTA ──────────────────────────────────────────────── */}
         <section style={{ textAlign: "center", marginTop: 56 }}>
           <h2 style={{ fontSize: 24, margin: "0 0 10px" }}>
-            Find out what your website is telling attackers.
+            See what Paznic can detect about your website.
           </h2>
           <p style={{ color: colors.muted, margin: "0 0 22px" }}>
-            Add your domain, verify you own it, and read your first report in under a minute.
+            Add and verify your domain to review its scan report when a scan completes.
           </p>
           <Link
             href="/signup"

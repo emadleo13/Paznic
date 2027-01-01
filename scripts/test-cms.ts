@@ -20,7 +20,9 @@ import {
   gradeJoomla,
   gradeWordPress,
   runCms,
+  runCmsDetailed,
 } from "../lib/checks/security/cms";
+import { runChecks, runChecksDetailed } from "../lib/checks";
 import {
   compareVersions,
   JOOMLA_SNAPSHOT,
@@ -129,7 +131,7 @@ async function main() {
     const g = (v: string) => verdict(gradeWordPress(v, WP, {}));
     check("newest → version visible", g("7.1.3"), "yellow | cms:wordpress:exposed_version | WordPress version 7.1.3 is publicly visible");
     check("newer than newest (beta) → version visible", g("7.2"), "yellow | cms:wordpress:exposed_version | WordPress version 7.2 is publicly visible");
-    check("one security release behind → yellow", g("7.1.2"), "yellow | cms:wordpress:outdated | WordPress 7.1.2 is missing a security update");
+    check("one release behind → yellow", g("7.1.2"), "yellow | cms:wordpress:outdated | WordPress 7.1.2 is behind the latest release in its supported version line");
     check("three behind (7.1.0) → red", g("7.1"), "red | cms:wordpress:outdated | WordPress 7.1 has known security vulnerabilities");
     check("6.8.3 (8 behind in its line) → red", g("6.8.3"), "red | cms:wordpress:outdated | WordPress 6.8.3 has known security vulnerabilities");
     check("fully patched older line → yellow", g("7.0.7"), "yellow | cms:wordpress:outdated | WordPress 7.0.7 is not the newest version");
@@ -192,6 +194,160 @@ async function main() {
     ]);
     check("unknown stack → nothing", await runCms(site, page("<html></html>"), deps), []);
     check("failed probe → nothing", await runCms(site, { ...page(""), ok: false }, deps), []);
+  }
+
+  console.log("\nrunCmsDetailed evaluation status");
+  {
+    const versioned = await runCmsDetailed(
+      site,
+      page('<meta name="generator" content="WordPress 7.1.3" />'),
+      deps,
+    );
+    check("CMS with a detected version → identified", versioned.status, "identified");
+    check("identified CMS retains findings", versioned.findings.length > 0, true);
+
+    const hiddenVersion = await runCmsDetailed(site, page("<html></html>"), {
+      ...deps,
+      readme: async () => ({
+        cms: "wordpress",
+        version: null,
+        source: "readme",
+      }),
+    });
+    check("CMS with hidden version → version_not_exposed",
+      hiddenVersion.status, "version_not_exposed");
+    check("hidden version retains informational finding",
+      hiddenVersion.findings.length > 0, true);
+
+    const unknown = await runCmsDetailed(site, page("<html></html>"), {
+      ...deps,
+      readme: async () => null,
+    });
+    check("unknown stack → not_detected", unknown.status, "not_detected");
+    check("unknown stack has no findings", unknown.findings, []);
+
+    const failed = await runCmsDetailed(site, { ...page(""), ok: false }, deps);
+    check("failed probe → not_evaluated", failed.status, "not_evaluated");
+    check("failed probe has no findings", failed.findings, []);
+
+    const emptyBody = await runCmsDetailed(site, page(""), deps);
+    check("empty response body → not_evaluated", emptyBody.status, "not_evaluated");
+    check("empty response body has no findings", emptyBody.findings, []);
+  }
+
+  console.log("\nrunChecksDetailed dispatcher");
+  {
+    const goodProbe = async (url: string): Promise<HttpProbe> => ({
+      ...page("<html></html>"),
+      url,
+    });
+
+    const identifiedDeps = {
+      ...deps,
+      readme: async () => ({
+        cms: "wordpress" as const,
+        version: "7.1.3",
+        source: "readme" as const,
+      }),
+    };
+
+    const identified = await runChecksDetailed(
+      site,
+      ["cms_version"],
+      {},
+      { probe: goodProbe, cms: identifiedDeps },
+    );
+
+    check("dispatcher propagates identified CMS status",
+      identified.check_statuses.cms_version, "identified");
+    check("dispatcher retains CMS findings", identified.findings.length, 1);
+
+    const hiddenVersion = await runChecksDetailed(
+      site,
+      ["cms_version"],
+      {},
+      {
+        probe: goodProbe,
+        cms: {
+          ...deps,
+          readme: async () => ({
+            cms: "wordpress" as const,
+            version: null,
+            source: "readme" as const,
+          }),
+        },
+      },
+    );
+    check("dispatcher propagates version_not_exposed",
+      hiddenVersion.check_statuses.cms_version, "version_not_exposed");
+
+    const unknown = await runChecksDetailed(
+      site,
+      ["cms_version"],
+      {},
+      { probe: goodProbe, cms: { ...deps, readme: async () => null } },
+    );
+
+    check("dispatcher propagates not_detected",
+      unknown.check_statuses.cms_version, "not_detected");
+    check("dispatcher does not fabricate findings for unknown CMS",
+      unknown.findings, []);
+
+    const failedProbeUrls: string[] = [];
+    const failedProbe = async (url: string): Promise<HttpProbe> => {
+      failedProbeUrls.push(url);
+      return {
+        ...page(""),
+        url,
+        ok: false,
+        status: null,
+        error: "ECONNREFUSED",
+      };
+    };
+
+    const failed = await runChecksDetailed(
+      site,
+      ["cms_version"],
+      {},
+      { probe: failedProbe, cms: deps },
+    );
+
+    check("dispatcher maps failed homepage probes to not_evaluated",
+      failed.check_statuses.cms_version, "not_evaluated");
+    check("HTTPS failure also attempts HTTP fallback",
+      failedProbeUrls.length, 2);
+    check("failed CMS probe creates no fabricated finding",
+      failed.findings, []);
+
+    let unusedProbeCalls = 0;
+    const unusedProbe = async (url: string): Promise<HttpProbe> => {
+      unusedProbeCalls++;
+      return { ...page(""), url };
+    };
+
+    const skipped = await runChecksDetailed(
+      site,
+      [],
+      {},
+      { probe: unusedProbe },
+    );
+
+    check("unrequested checks have no CMS status",
+      skipped.check_statuses, {});
+    check("unrequested checks do not trigger a homepage probe",
+      unusedProbeCalls, 0);
+
+    const legacy = await runChecks(
+      site,
+      ["cms_version"],
+      {},
+      { probe: goodProbe, cms: identifiedDeps },
+    );
+
+    check("legacy runChecks still returns an array",
+      Array.isArray(legacy), true);
+    check("legacy runChecks preserves CMS findings",
+      legacy.map(verdict), identified.findings.map(verdict));
   }
 
   console.log("\nofficial API parsers");
